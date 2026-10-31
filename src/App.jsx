@@ -6,10 +6,11 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   LineChart, Line, PieChart, Pie, Cell, Sector
 } from 'recharts';
-import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package } from 'lucide-react';
+import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry } from './sales/itemDirectory.js';
+import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
   return (
@@ -538,11 +539,16 @@ Dyno Dashboard Auto-Mail`
   // Filters State
   const [selectedMonth, setSelectedMonth] = useState([]);
   const [selectedDate, setSelectedDate] = useState('All');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [selectedDivision, setSelectedDivision] = useState('All');
   const [selectedChannels, setSelectedChannels] = useState([]);
   const [selectedCategories, setSelectedCategories] = useState([]);
   const [selectedGenders, setSelectedGenders] = useState([]);
   const [selectedFY, setSelectedFY] = useState('2026');
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportSuccess, setExportSuccess] = useState('');
 
   // Real-time Uniware Sync State
   const [isSyncing, setIsSyncing] = useState(false);
@@ -777,11 +783,16 @@ Dyno Dashboard Auto-Mail`
       // Toggle OFF: Reset back to All Months & All Dates
       setSelectedMonth([]);
       setSelectedDate('All');
+      setStartDate('');
+      setEndDate('');
     } else {
       // Toggle ON: Select today
       setSelectedFY(currentFY);
       setSelectedMonth([currentMonth]);
       setSelectedDate(formattedToday);
+      const todayIso = formatDateToYYYYMMDD(new Date());
+      setStartDate(todayIso);
+      setEndDate(todayIso);
       setSelectedDivision('All');
       setSelectedChannels([]);
       setSelectedCategories([]);
@@ -1480,7 +1491,7 @@ Dyno Dashboard Auto-Mail`
     }
   };
 
-  const downloadSaleReport = () => {
+  const downloadSaleReport = async () => {
     try {
       if (!saleReportStartDate || !saleReportEndDate) {
         setReportError('Please select both Start Date and End Date.');
@@ -1488,91 +1499,128 @@ Dyno Dashboard Auto-Mail`
       }
 
       const start = new Date(saleReportStartDate);
+      start.setHours(0, 0, 0, 0);
       const end = new Date(saleReportEndDate);
+      end.setHours(23, 59, 59, 999);
 
       if (start > end) {
         setReportError('Start Date cannot be after End Date.');
         return;
       }
 
-      // Check max range (93 days)
-      const diffTime = Math.abs(end - start);
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      if (diffDays > 93) {
-        setReportError('Date range cannot exceed 3 months.');
-        return;
-      }
-
       setIsGeneratingReport(true);
       setReportError('');
 
-      // Filter and map sales data in the date range
-      const excelRows = [];
-      data.forEach(row => {
-        if (!row.parsedDate) return;
-        const rowDate = new Date(row.parsedDate);
-        const m = rowDate.getMonth();
-        const d = rowDate.getDate();
-
-        const startYear = start.getFullYear();
-        const endYear = end.getFullYear();
-
-        for (let y = startYear; y <= endYear; y++) {
-          const testDate = new Date(y, m, d);
-          const compareStart = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-          const compareEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-          if (testDate >= compareStart && testDate <= compareEnd) {
-            excelRows.push({
-              'Date': testDate.toLocaleDateString('en-IN'),
-              'Month': row.monthName || '',
-              'Formatted Date': row.formattedDate || '',
-              'FY': row.fy || '',
-              'Selling Price': row.priceVal || 0,
-              'Division': row.division || '',
-              'Channel': row.channel_name || '',
-              'Category': row.categories || '',
-              'Item Color': row.item_color || '',
-              'Size': row.item_type_size || ''
-            });
-            break; // Stop once we find a matching calendar year
-          }
-        }
+      // Filter sales data in the date range with inclusive boundaries
+      const filteredSalesForReport = data.filter(row => {
+        if (!row.parsedDate) return false;
+        const d = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        return d >= start && d <= end;
       });
 
-      if (excelRows.length === 0) {
+      if (filteredSalesForReport.length === 0) {
         setReportError('No sales data found in the selected date range.');
         setIsGeneratingReport(false);
         return;
       }
 
-      // Create Worksheet using SheetJS
-      const worksheet = XLSX.utils.json_to_sheet(excelRows);
-      
-      // Auto-fit column widths
-      const colWidths = Object.keys(excelRows[0]).map(key => {
-        let maxLen = key.length;
-        excelRows.forEach(row => {
-          const val = String(row[key] || '');
-          if (val.length > maxLen) {
-            maxLen = val.length;
-          }
-        });
-        return { wch: maxLen + 3 };
+      const matchingReturns = returnData.filter(row => {
+        if (!row.parsedDate) return false;
+        const d = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        return d >= start && d <= end;
       });
-      worksheet['!cols'] = colWidths;
 
-      // Create Workbook and append sheet
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Sales Report');
+      await exportCompleteSalesReport({
+        salesData: filteredSalesForReport,
+        returnRows: matchingReturns,
+        filterMeta: {
+          startDate: saleReportStartDate,
+          endDate: saleReportEndDate,
+          selectedFY: selectedReportFY || '2026'
+        }
+      });
 
-      // Write and trigger download
-      XLSX.writeFile(workbook, `Sales_Report_${saleReportStartDate}_to_${saleReportEndDate}.xlsx`);
-      
       setIsGeneratingReport(false);
     } catch (e) {
       console.error(e);
-      setReportError('Failed to generate sales report. Please try again.');
+      setReportError('Failed to generate sales report: ' + (e.message || 'Please try again.'));
       setIsGeneratingReport(false);
+    }
+  };
+
+  // Main Dashboard Excel Export Handler
+  const handleDownloadExcelReport = async () => {
+    try {
+      setExportError('');
+      setExportSuccess('');
+
+      if (!filteredData || filteredData.length === 0) {
+        setExportError('No sales records exist for the selected date range and filters.');
+        return;
+      }
+
+      setIsExportingExcel(true);
+
+      // Resolve effective start and end dates for report naming and metadata
+      let effectiveStart = startDate;
+      let effectiveEnd = endDate;
+
+      if (!effectiveStart || !effectiveEnd) {
+        if (selectedDate && selectedDate !== 'All') {
+          const match = filteredData.find(r => r.formattedDate === selectedDate && r.parsedDate);
+          if (match && match.parsedDate) {
+            const d = formatDateToYYYYMMDD(match.parsedDate);
+            effectiveStart = d;
+            effectiveEnd = d;
+          }
+        }
+      }
+
+      if (!effectiveStart || !effectiveEnd) {
+        let minT = Infinity;
+        let maxT = -Infinity;
+        filteredData.forEach(r => {
+          if (r.parsedDate) {
+            const t = (r.parsedDate instanceof Date ? r.parsedDate : new Date(r.parsedDate)).getTime();
+            if (!isNaN(t)) {
+              if (t < minT) minT = t;
+              if (t > maxT) maxT = t;
+            }
+          }
+        });
+        if (minT !== Infinity && maxT !== -Infinity) {
+          effectiveStart = formatDateToYYYYMMDD(new Date(minT));
+          effectiveEnd = formatDateToYYYYMMDD(new Date(maxT));
+        } else {
+          const todayStr = formatDateToYYYYMMDD(new Date());
+          effectiveStart = todayStr;
+          effectiveEnd = todayStr;
+        }
+      }
+
+      const result = await exportCompleteSalesReport({
+        salesData: filteredData,
+        returnRows: filteredReturnData,
+        filterMeta: {
+          startDate: effectiveStart,
+          endDate: effectiveEnd,
+          selectedFY,
+          selectedMonth,
+          selectedDate,
+          selectedDivision,
+          selectedChannels,
+          selectedCategories,
+          selectedGenders
+        }
+      });
+
+      setExportSuccess(`Excel report successfully downloaded: ${result.fileName}`);
+      setTimeout(() => setExportSuccess(''), 7000);
+    } catch (err) {
+      console.error('Failed to export Excel report:', err);
+      setExportError(err.message || 'Failed to generate Excel report. Please try again.');
+    } finally {
+      setIsExportingExcel(false);
     }
   };
 
@@ -2890,9 +2938,23 @@ Dyno Dashboard Auto-Mail`
       const gender = getGenderFromItemColor(sku);
       if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
 
+      // Custom date-range filtering (inclusive of start and end days)
+      if (startDate && row.parsedDate) {
+        const startBoundary = new Date(startDate);
+        startBoundary.setHours(0, 0, 0, 0);
+        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        if (rowD < startBoundary) return false;
+      }
+      if (endDate && row.parsedDate) {
+        const endBoundary = new Date(endDate);
+        endBoundary.setHours(23, 59, 59, 999);
+        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        if (rowD > endBoundary) return false;
+      }
+
       return true;
     });
-  }, [data, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY]);
+  }, [data, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
 
   const filteredReturnData = useMemo(() => {
     return returnData.filter(row => {
@@ -2913,10 +2975,24 @@ Dyno Dashboard Auto-Mail`
       
       const gender = getGenderFromItemColor(sku);
       if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
+
+      // Custom date-range filtering for returns
+      if (startDate && row.parsedDate) {
+        const startBoundary = new Date(startDate);
+        startBoundary.setHours(0, 0, 0, 0);
+        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        if (rowD < startBoundary) return false;
+      }
+      if (endDate && row.parsedDate) {
+        const endBoundary = new Date(endDate);
+        endBoundary.setHours(23, 59, 59, 999);
+        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+        if (rowD > endBoundary) return false;
+      }
       
       return true;
     });
-  }, [returnData, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY]);
+  }, [returnData, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
 
   const prevFilteredData = useMemo(() => {
     const fy25Data = uploadedFiles
@@ -6331,7 +6407,72 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 
                 {activePage !== 'goals' && activePage !== 'finance' && (
                   <>
-                    <CustomSelect value={selectedDate} options={filterOptions.dates} onChange={setSelectedDate} placeholder="All Dates" />
+                    <CustomSelect 
+                      value={selectedDate} 
+                      options={filterOptions.dates} 
+                      onChange={(val) => {
+                        setSelectedDate(val);
+                        if (val !== 'All') {
+                          setStartDate('');
+                          setEndDate('');
+                        }
+                      }} 
+                      placeholder="All Dates" 
+                    />
+
+                    {/* Date-Range Filter Group */}
+                    <div className="date-range-filter-group" title="Select custom Date Range (Start Date to End Date)">
+                      <Calendar size={15} color="var(--accent-color)" />
+                      <input 
+                        type="date"
+                        aria-label="Start Date"
+                        value={startDate}
+                        onChange={(e) => {
+                          setStartDate(e.target.value);
+                          if (selectedDate !== 'All') setSelectedDate('All');
+                          setExportError('');
+                        }}
+                        className="dashboard-date-input"
+                        title="Start Date"
+                      />
+                      <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>to</span>
+                      <input 
+                        type="date"
+                        aria-label="End Date"
+                        value={endDate}
+                        onChange={(e) => {
+                          setEndDate(e.target.value);
+                          if (selectedDate !== 'All') setSelectedDate('All');
+                          setExportError('');
+                        }}
+                        className="dashboard-date-input"
+                        title="End Date"
+                      />
+                      {(startDate || endDate) && (
+                        <button 
+                          type="button"
+                          onClick={() => { setStartDate(''); setEndDate(''); }}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '2px' }}
+                          title="Clear Custom Date Range"
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Download Excel Report Button */}
+                    <button
+                      type="button"
+                      id="download-excel-report-btn"
+                      className="download-excel-report-btn"
+                      onClick={handleDownloadExcelReport}
+                      disabled={isExportingExcel}
+                      title="Download complete, professionally formatted multi-sheet Excel sales report"
+                    >
+                      <FileSpreadsheet size={16} />
+                      <span>{isExportingExcel ? 'Exporting Report...' : 'Download Excel Report'}</span>
+                    </button>
+
                     {activePage !== 'product_level' && (
                       <CustomSelect value={selectedDivision} options={filterOptions.divisions} onChange={setSelectedDivision} placeholder="All Divisions" />
                     )}
@@ -6349,6 +6490,20 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                     )}
                   </>
                 )}
+              </div>
+            )}
+
+            {/* Export Notification / Error Banners */}
+            {exportError && (
+              <div className="export-banner error-banner">
+                <span>{exportError}</span>
+                <button type="button" onClick={() => setExportError('')} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}><X size={14} /></button>
+              </div>
+            )}
+            {exportSuccess && (
+              <div className="export-banner success-banner">
+                <span>✓ {exportSuccess}</span>
+                <button type="button" onClick={() => setExportSuccess('')} style={{ background: 'transparent', border: 'none', color: '#10b981', cursor: 'pointer' }}><X size={14} /></button>
               </div>
             )}
 
@@ -7789,7 +7944,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                         : (reportType === 'inventory' && isInventoryLoading) 
                           ? 'Loading Inventory...' 
                           : reportType === 'sale_report'
-                            ? 'Download Sales Report'
+                            ? 'Download Excel Report'
                             : 'Download Intelligent Report'}
                     </button>
                   </div>
@@ -7865,18 +8020,18 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                         <div style={{ display: 'flex', gap: '0.75rem' }}>
                           <div style={{ color: '#00f2c4', fontWeight: 'bold', fontSize: '1.1rem' }}>✓</div>
                           <div>
-                            <strong style={{ color: 'var(--text-primary)', display: 'block', fontSize: '0.95rem' }}>Transaction Level Sales Rows</strong>
+                            <strong style={{ color: 'var(--text-primary)', display: 'block', fontSize: '0.95rem' }}>Sheet 1: Sales Overview</strong>
                             <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', display: 'block', marginTop: '0.25rem' }}>
-                              Downloads all standard transaction columns: Date, Month, FY, Price, Division, Channel, Category, Color, and Size.
+                              Executive summary metrics: Total Revenue, Units Sold, Orders, Average Order Value, ASP, Returns, Active Channels & Categories.
                             </span>
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: '0.75rem' }}>
                           <div style={{ color: '#00f2c4', fontWeight: 'bold', fontSize: '1.1rem' }}>✓</div>
                           <div>
-                            <strong style={{ color: 'var(--text-primary)', display: 'block', fontSize: '0.95rem' }}>Custom Date Range (Max 3 Months)</strong>
+                            <strong style={{ color: 'var(--text-primary)', display: 'block', fontSize: '0.95rem' }}>Sheet 2 & 3: Revenue & Unit Insights</strong>
                             <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', display: 'block', marginTop: '0.25rem' }}>
-                              Extracts sales logs matching your selected start and end dates with simple input validation.
+                              Multi-dimensional breakdowns by Date, Channel, Division, Category, Gender, and Top Bestselling SKUs with totals.
                             </span>
                           </div>
                         </div>
@@ -7884,11 +8039,11 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                           <div style={{ color: '#ba54f5', fontWeight: 'bold', fontSize: '1.1rem' }}>⚡</div>
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <strong style={{ color: 'var(--text-primary)', fontSize: '0.95rem' }}>Instant Browser Download</strong>
-                              <span style={{ background: 'rgba(186, 84, 245, 0.15)', color: 'var(--accent-color)', fontSize: '0.75rem', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>SheetJS Powered</span>
+                              <strong style={{ color: 'var(--text-primary)', fontSize: '0.95rem' }}>Sheet 4: Detailed Sales Data</strong>
+                              <span style={{ background: 'rgba(186, 84, 245, 0.15)', color: 'var(--accent-color)', fontSize: '0.75rem', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>ExcelJS Powered</span>
                             </div>
                             <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', display: 'block', marginTop: '0.25rem' }}>
-                              Processes, auto-fits columns, and writes the spreadsheet file directly in the client browser for speed and efficiency.
+                              Complete granular transaction records with bold styled headers, frozen header rows, auto-filters, and currency formatting.
                             </span>
                           </div>
                         </div>
