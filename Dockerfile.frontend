@@ -2,7 +2,7 @@ FROM node:20-alpine
 WORKDIR /app
 COPY package*.json ./
 RUN npm install
-# Cache bust: 20261103155800
+# Cache bust: 20261103181000
 COPY . .
 RUN npm run build
 EXPOSE 8080
