@@ -8,7 +8,7 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName } from './sync/supabaseSync.js';
+import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName, isExcludedDailySyncFile } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 
@@ -1039,7 +1039,23 @@ Dyno Dashboard Auto-Mail`
     const { data, error } = await supabase.from('uploaded_files').select('id, name, upload_date, record_count').order('upload_date', { ascending: false });
     
     if (!error && data) {
-      const formatted = data.map(f => ({
+      // Automatic removal: check if any [DAILY_SYNC] files exist and purge them from database
+      const excludedFiles = data.filter(f => isExcludedDailySyncFile(f.name));
+      if (excludedFiles.length > 0) {
+        const excludedIds = excludedFiles.map(f => f.id);
+        supabase.from('uploaded_files').delete().in('id', excludedIds).then(({ error: delErr }) => {
+          if (delErr) {
+            console.error("Error auto-purging excluded [DAILY_SYNC] files:", delErr);
+          } else {
+            console.log(`Auto-purged ${excludedIds.length} [DAILY_SYNC] file(s) from Supabase.`);
+          }
+        });
+      }
+
+      // Source-level filter: completely exclude [DAILY_SYNC] files before synchronization or state insertion
+      const eligibleSourceFiles = data.filter(f => !isExcludedDailySyncFile(f.name));
+
+      const formatted = eligibleSourceFiles.map(f => ({
         id: f.id,
         name: f.name,
         uploadDate: new Date(f.upload_date),
@@ -1151,15 +1167,17 @@ Dyno Dashboard Auto-Mail`
   }, []);
 
   const downloadFilesData = async (files, setProgress) => {
-    if (files.length === 0) return;
-    setProgress({ active: true, current: 0, total: files.length });
+    // Filter BEFORE downloading/importing
+    const eligibleFiles = (files || []).filter(f => !isExcludedDailySyncFile(f.name));
+    if (eligibleFiles.length === 0) return;
+    setProgress({ active: true, current: 0, total: eligibleFiles.length });
     let completedCount = 0;
     
     // Group files into batches of 15 to query multiple files in a single HTTP request
     const batchSize = 15;
     const batches = [];
-    for (let i = 0; i < files.length; i += batchSize) {
-      batches.push(files.slice(i, i + batchSize));
+    for (let i = 0; i < eligibleFiles.length; i += batchSize) {
+      batches.push(eligibleFiles.slice(i, i + batchSize));
     }
     
     const promises = batches.map(async (batch) => {
@@ -1174,7 +1192,7 @@ Dyno Dashboard Auto-Mail`
           const updates = {};
           data.forEach(item => {
             const file = batch.find(f => f.id === item.id);
-            if (!file || !item.data) return;
+            if (!file || !item.data || isExcludedDailySyncFile(file.name)) return;
             
             const isRet = (file.name || '').startsWith('[RETURN]');
             const isInv = (file.name || '').startsWith('[INVENTORY]');
@@ -1678,6 +1696,7 @@ Dyno Dashboard Auto-Mail`
   const data = useMemo(() => {
     return uploadedFiles
       .filter(file => 
+        !isExcludedDailySyncFile(file.name) &&
         !(file.name || '').startsWith('[RETURN]') && 
         !(file.name || '').startsWith('[INVENTORY]') &&
         !(file.name || '').startsWith('[LAUNCH_DATES]')
@@ -1971,6 +1990,10 @@ Dyno Dashboard Auto-Mail`
   };
 
   const saveSalesDataToDb = async (normalizedData, file, targetElement) => {
+    if (isExcludedDailySyncFile(file.name)) {
+      alert(`File "${file.name}" is excluded by the [DAILY_SYNC] exclusion rule and cannot be uploaded.`);
+      return;
+    }
     const chunkSize = 1000;
     const chunks = [];
     for (let i = 0; i < normalizedData.length; i += chunkSize) {
@@ -2017,6 +2040,11 @@ Dyno Dashboard Auto-Mail`
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    if (isExcludedDailySyncFile(file.name)) {
+      alert(`The file "${file.name}" follows the [DAILY_SYNC] naming convention and is excluded from being synced, processed, or uploaded.`);
+      e.target.value = null;
+      return;
+    }
     const targetElement = e.target;
 
     const reader = new FileReader();
@@ -2996,7 +3024,7 @@ Dyno Dashboard Auto-Mail`
 
   const prevFilteredData = useMemo(() => {
     const fy25Data = uploadedFiles
-      .filter(file => !file.name.startsWith('[RETURN]'))
+      .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]'))
       .flatMap(file => file.data)
       .filter(row => row.fy === '2025');
 
@@ -3050,7 +3078,7 @@ Dyno Dashboard Auto-Mail`
 
   const prevFilterOptions = useMemo(() => {
     const fy25Data = uploadedFiles
-      .filter(file => !file.name.startsWith('[RETURN]'))
+      .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]'))
       .flatMap(file => file.data)
       .filter(row => row.fy === '2025');
 

@@ -27,6 +27,18 @@ export function getTodayRealtimeFileName() {
   return `[REALTIME_SYNC] ${day} ${month} ${year}`;
 }
 
+/**
+ * Strict file-level exclusion check:
+ * Completely excludes files whose names contain or follow the pattern [DAILY_SYNC]
+ * (e.g., "[DAILY_SYNC] 01 Nov 2026", "[DAILY_SYNC] 02 Nov 2026", "[DAILY_SYNC] 03 Nov 2026")
+ * Ensures they are never synced, imported, processed, or added to sales calculations.
+ */
+export function isExcludedDailySyncFile(fileName) {
+  if (!fileName || typeof fileName !== 'string') return false;
+  const trimmed = fileName.trim();
+  return /^\[DAILY_SYNC\]/i.test(trimmed) || trimmed.toUpperCase().includes('[DAILY_SYNC]');
+}
+
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export function getLastSyncTime() {
@@ -233,8 +245,11 @@ export async function reconcileYesterdayClientSide(options = {}) {
       const yMonthShort = monthNamesShort[month];
 
       const manualFile = allFiles.find(f => {
+        if (isExcludedDailySyncFile(f.name)) {
+          return false;
+        }
         const fn = (f.name || '').toLowerCase();
-        if (fn.startsWith('[realtime_sync]') || fn.startsWith('[inventory]') || fn.startsWith('[launch_dates]') || fn.startsWith('[return]') || fn.includes('fy25')) {
+        if (fn.startsWith('[realtime_sync]') || fn.startsWith('[inventory]') || fn.startsWith('[launch_dates]') || fn.startsWith('[return]') || fn.includes('fy25') || fn.includes('[daily_sync]')) {
           return false;
         }
         if (!fn.includes(yMonthLong) && !fn.includes(yMonthShort)) {

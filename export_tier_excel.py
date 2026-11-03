@@ -87,6 +87,9 @@ for file_obj in all_files:
             fy = row.get('fy') or '2026'
             if fy == '2026' or '2025' not in fname:
                 return_rows.append(row)
+    elif '[DAILY_SYNC]' in fname.upper() or fname.startswith('[CONFIG]'):
+        # Strictly exclude [DAILY_SYNC] from sales calculations and export
+        continue
     else:
         # Sales files
         for row in fdata:

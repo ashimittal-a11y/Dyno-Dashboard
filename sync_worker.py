@@ -416,6 +416,8 @@ def audit_and_reconcile_yesterday(admin_token, threshold_diff=10, force=False):
         try:
             with urllib.request.urlopen(get_req, timeout=30) as resp:
                 all_files = json.loads(resp.read().decode('utf-8'))
+                # Filter out excluded [DAILY_SYNC] files at source
+                all_files = [f for f in all_files if "[DAILY_SYNC]" not in (f.get("name") or "").upper()]
         except Exception as e:
             print(f"[Audit Engine] Error querying Supabase metadata: {e}")
             continue
@@ -431,7 +433,7 @@ def audit_and_reconcile_yesterday(admin_token, threshold_diff=10, force=False):
         for f in all_files:
             fname = f.get("name", "")
             if (fname.startswith("[REALTIME_SYNC]") or fname.startswith("[INVENTORY]") or 
-                fname.startswith("[LAUNCH_DATES]") or fname.startswith("[RETURN]") or "FY25" in fname):
+                fname.startswith("[LAUNCH_DATES]") or fname.startswith("[RETURN]") or "FY25" in fname or "[DAILY_SYNC]" in fname.upper()):
                 continue
             
             fname_lower = fname.lower()
