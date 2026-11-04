@@ -6434,20 +6434,39 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 />
                 
                 {activePage !== 'goals' && activePage !== 'finance' && (
-                  <>
-                    <CustomSelect 
-                      value={selectedDate} 
-                      options={filterOptions.dates} 
-                      onChange={(val) => {
-                        setSelectedDate(val);
-                        if (val !== 'All') {
-                          setStartDate('');
-                          setEndDate('');
-                        }
-                      }} 
-                      placeholder="All Dates" 
-                    />
+                  <CustomSelect 
+                    value={selectedDate} 
+                    options={filterOptions.dates} 
+                    onChange={(val) => {
+                      setSelectedDate(val);
+                      if (val !== 'All') {
+                        setStartDate('');
+                        setEndDate('');
+                      }
+                    }} 
+                    placeholder="All Dates" 
+                  />
+                )}
 
+                {activePage !== 'goals' && activePage !== 'finance' && activePage !== 'product_level' && (
+                  <CustomSelect value={selectedDivision} options={filterOptions.divisions} onChange={setSelectedDivision} placeholder="All Divisions" />
+                )}
+                
+                {activePage !== 'insights' && activePage !== 'goals' && (
+                  <>
+                    <CustomMultiSelect values={selectedChannels} options={filterOptions.channels} onChange={setSelectedChannels} placeholder="All Channels" />
+                    {activePage !== 'product_level' && activePage !== 'finance' && (
+                      <>
+                        <CustomMultiSelect values={selectedCategories} options={filterOptions.categories} onChange={setSelectedCategories} placeholder="All Categories" />
+                        <CustomMultiSelect values={selectedGenders} options={['Boys', 'Girls', 'Unisex']} onChange={setSelectedGenders} placeholder="All Genders" />
+                      </>
+                    )}
+                  </>
+                )}
+
+                {/* Date-Range Filter Group & Download Excel Report Button moved to end, immediately after All Genders */}
+                {activePage !== 'goals' && activePage !== 'finance' && (
+                  <>
                     {/* Date-Range Filter Group */}
                     <div className="date-range-filter-group" title="Select custom Date Range (Start Date to End Date)">
                       <Calendar size={15} color="var(--accent-color)" />
@@ -6500,22 +6519,6 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                       <FileSpreadsheet size={16} />
                       <span>{isExportingExcel ? 'Exporting Report...' : 'Download Excel Report'}</span>
                     </button>
-
-                    {activePage !== 'product_level' && (
-                      <CustomSelect value={selectedDivision} options={filterOptions.divisions} onChange={setSelectedDivision} placeholder="All Divisions" />
-                    )}
-                  </>
-                )}
-                
-                {activePage !== 'insights' && activePage !== 'goals' && (
-                  <>
-                    <CustomMultiSelect values={selectedChannels} options={filterOptions.channels} onChange={setSelectedChannels} placeholder="All Channels" />
-                    {activePage !== 'product_level' && activePage !== 'finance' && (
-                        <>
-                          <CustomMultiSelect values={selectedCategories} options={filterOptions.categories} onChange={setSelectedCategories} placeholder="All Categories" />
-                        <CustomMultiSelect values={selectedGenders} options={['Boys', 'Girls', 'Unisex']} onChange={setSelectedGenders} placeholder="All Genders" />
-                      </>
-                    )}
                   </>
                 )}
               </div>
