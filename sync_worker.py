@@ -190,74 +190,135 @@ def load_item_directory():
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     _item_directory_cache = json.load(f)
-                print(f"[Python Sync Worker] Loaded {len(_item_directory_cache)} SKUs from Item Directory")
+                by_sku_cnt = len(_item_directory_cache.get("by_sku", {}))
+                by_color_cnt = len(_item_directory_cache.get("by_color", {}))
+                print(f"[Python Sync Worker] Loaded {by_sku_cnt} SKUs and {by_color_cnt} color styles from Item Directory ({p})")
                 break
             except Exception as e:
                 print(f"[Python Sync Worker] Error reading {p}: {e}")
     return _item_directory_cache
 
 def deduce_category_and_division(code_str):
-    c = code_str.upper() if code_str else ""
-    # Style isolation before dash
-    style = c.split("-")[0] if "-" in c else c
-
-    # Footwear
-    if any(k in style for k in ["TGCAFS", "TBCABS", "CAFS", "CABS"]):
-        return "CASUAL SHOES", "FOOTWEAR"
-    if "SL" in style or "SLIDES" in style:
-        return "SLIDES", "FOOTWEAR"
-    if "MO" in style or "MOULDS" in style:
-        return "MOULDS", "FOOTWEAR"
-    if "SH" in style and ("SHOES" in style or "SNEAKER" in style):
-        return "CASUAL SHOES", "FOOTWEAR"
-
-    # Apparel
-    if "JN" in style or "JEANS" in style or "DN" in style or "DENIM" in style:
-        return "JEANS", "APPAREL"
-    if "TS" in style or "TEE" in style or "TSHIRT" in style:
-        return "TSHIRT", "APPAREL"
-    if "SH" in style or "SHIRT" in style:
-        return "SHIRT", "APPAREL"
-    if "DR" in style or "DRESS" in style:
-        return "DRESS", "APPAREL"
-    if "ST" in style or "SET" in style or "CS" in style:
+    if not code_str:
         return "CLOTHING SET", "APPAREL"
-    if "TR" in style or "TROUSER" in style or "TRACK" in style or "PANTS" in style:
-        return "TROUSER", "APPAREL"
-    if "SK" in style or "SKIRT" in style:
-        return "SKIRT", "APPAREL"
-    if "TOP" in style:
-        return "TOP", "APPAREL"
-    if "HD" in style or "HOOD" in style or "SWEAT" in style:
-        return "SWEATSHIRT", "APPAREL"
-    if "JK" in style or "JACKET" in style:
-        return "JACKET", "APPAREL"
+    c = str(code_str).strip().upper()
+    style = c.split("-")[0].strip()
+    import re
+    clean = re.sub(r'[^A-Z0-9]', '', style)
 
-    # Accessories
-    if "CAP" in style:
+    # 1. Check Accessories (CP = Cap, SO/SX = Socks, MU = Muffler)
+    if "CP" in clean or clean.startswith("PUCP") or clean.startswith("PBCP") or clean.startswith("PGCP"):
         return "CAP", "ACCESSORIES"
-    if "SOCK" in style:
+    if "SO" in clean or "SX" in clean or clean.startswith("PUSO") or clean.startswith("PBSO"):
         return "SOCKS", "ACCESSORIES"
+    if "MU" in clean or clean.startswith("PUMU"):
+        return "MUFFLER", "ACCESSORIES"
 
-    return "CLOTHING SET", "APPAREL"
+    # 2. Footwear Infixes (Moulds, Casual Shoes, Slides, Sandals, Sneakers, Canvas, Boots, Ballerinas, Flip Flops)
+    # Prefixes: T (Toddler/Teen footwear), B (Boys footwear), M (Men/Moulds), or MAPBMO
+    if clean.startswith("T") or clean.startswith("B") or clean.startswith("MAPBMO") or clean.startswith("M"):
+        cat = "CASUAL SHOES"
+        if "CA" in clean or "CASUAL" in clean:
+            cat = "CASUAL SHOES"
+        elif "MO" in clean or "MOULD" in clean:
+            cat = "MOULDS"
+        elif "SL" in clean or "SLIDE" in clean:
+            cat = "SLIDES"
+        elif "SA" in clean or "SANDAL" in clean:
+            cat = "FASHION SANDALS"
+        elif "SN" in clean or "SNEAKER" in clean:
+            cat = "SNEAKERS"
+        elif "CN" in clean or "CANVAS" in clean:
+            cat = "CANVAS SHOES"
+        elif "BT" in clean or "BO" in clean or "BOOT" in clean:
+            cat = "BOOTS"
+        elif "BA" in clean or "BALL" in clean:
+            cat = "BALLERINAS"
+        elif "FL" in clean or "FF" in clean or "FLIP" in clean:
+            cat = "FLIP FLOPS"
+        elif "SP" in clean or "SPORT" in clean:
+            cat = "SPORTS SHOES"
+        elif "LY" in clean or "LYCRA" in clean:
+            cat = "LYCRA SHOES"
+        elif "BK" in clean or "BOOTIE" in clean:
+            cat = "BOOTIES"
+        return cat, "FOOTWEAR"
+
+    # 3. Apparel Infixes (P = Purple United Apparel)
+    cat = "CLOTHING SET"
+    if "DN" in clean or "JEAN" in clean:
+        cat = "JEANS"
+    elif "CS" in clean or "SET" in clean:
+        cat = "CLOTHING SET"
+    elif "DU" in clean:
+        cat = "DUNGAREE"
+    elif "PL" in clean:
+        cat = "POLO T-SHIRT"
+    elif "TS" in clean:
+        cat = "T-SHIRT"
+    elif "SH" in clean:
+        cat = "SHIRT"
+    elif "SW" in clean:
+        cat = "SWEATSHIRT"
+    elif "JK" in clean:
+        cat = "JACKET"
+    elif "TR" in clean:
+        cat = "TRACKPANT"
+    elif "DR" in clean:
+        cat = "DRESS"
+    elif "SK" in clean:
+        cat = "SKIRT"
+    elif "LE" in clean:
+        cat = "LEGGINGS"
+    elif "JG" in clean:
+        cat = "JEGGING"
+    elif "NS" in clean:
+        cat = "NIGHTSUIT"
+    elif "RM" in clean:
+        cat = "ROMPER"
+    elif "JM" in clean:
+        cat = "JUMPSUIT"
+    elif "ST" in clean:
+        cat = "SHORTS"
+    elif "TP" in clean:
+        cat = "TOP"
+
+    return cat, "APPAREL"
 
 def lookup_item_details(item_sku, item_color_str):
     item_dir = load_item_directory()
+    by_sku = item_dir.get("by_sku", item_dir)
+    by_color = item_dir.get("by_color", {})
     
-    if item_sku and item_sku in item_dir:
-        entry = item_dir[item_sku]
-        cat = entry.get("categories") or entry.get("category")
-        div = entry.get("division")
-        if cat and div:
-            return cat, div
-        
-    if item_color_str and item_color_str in item_dir:
-        entry = item_dir[item_color_str]
-        cat = entry.get("categories") or entry.get("category")
-        div = entry.get("division")
-        if cat and div:
-            return cat, div
-        
+    # 1. Lookup by clean SKU
+    if item_sku:
+        clean_sku = str(item_sku).strip()
+        if clean_sku in by_sku:
+            entry = by_sku[clean_sku]
+            cat = entry.get("categories") or entry.get("category")
+            div = entry.get("division")
+            if cat and div and str(cat).strip().upper() != "UNKNOWN" and str(div).strip().upper() != "UNKNOWN":
+                return str(cat).strip().upper(), str(div).strip().upper()
+
+    # 2. Lookup by exact item_color
+    if item_color_str:
+        clean_color = str(item_color_str).strip().upper()
+        if clean_color in by_color:
+            entry = by_color[clean_color]
+            cat = entry.get("categories") or entry.get("category")
+            div = entry.get("division")
+            if cat and div and str(cat).strip().upper() != "UNKNOWN" and str(div).strip().upper() != "UNKNOWN":
+                return str(cat).strip().upper(), str(div).strip().upper()
+        # Also try style before dash
+        style_only = clean_color.split("-")[0].strip()
+        if style_only in by_color:
+            entry = by_color[style_only]
+            cat = entry.get("categories") or entry.get("category")
+            div = entry.get("division")
+            if cat and div and str(cat).strip().upper() != "UNKNOWN" and str(div).strip().upper() != "UNKNOWN":
+                return str(cat).strip().upper(), str(div).strip().upper()
+
+    # 3. Fallback: Intelligent Prefix Deduction
     return deduce_category_and_division(item_color_str or item_sku)
 
 def transform_all_orders(orders):

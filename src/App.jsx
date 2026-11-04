@@ -9,7 +9,7 @@ import {
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName, isExcludedDailySyncFile } from './sync/supabaseSync.js';
-import { updateItemDirectoryEntry } from './sales/itemDirectory.js';
+import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
@@ -309,6 +309,50 @@ const getGenderColor = (genderName) => {
   if (genderName === 'Girls') return '#e14eca'; // Bright neon magenta
   if (genderName === 'Boys') return '#1d8cf8';  // Bright blue
   return '#ba54f5'; // Vibrant purple for Unisex
+};
+
+const getDivisionColor = (divisionName) => {
+  if (!divisionName) return '#1d8cf8';
+  const name = String(divisionName).trim().toUpperCase();
+  if (name.includes('FOOTWEAR')) return '#00f2c4'; // Bright neon cyan / teal
+  if (name.includes('APPAREL')) return '#ba54f5';  // Vibrant purple
+  if (name.includes('ACCESSORIES')) return '#ff8d72'; // Coral / orange
+  if (name.includes('SPORT') || name.includes('HARD GOODS')) return '#ffd600'; // Amber yellow
+  return '#1d8cf8'; // Bright blue
+};
+
+const resolveDivision = (rowDivision, sku, itemColor) => {
+  const code = itemColor || sku || '';
+  if (rowDivision && typeof rowDivision === 'string') {
+    const clean = rowDivision.trim().toUpperCase();
+    if (clean === 'FOOTWEAR' || clean === 'ACCESSORIES') {
+      return clean;
+    }
+    // If tagged as APPAREL or Unknown, verify against Item Directory in case it is Footwear or Accessories
+    if (clean === 'APPAREL') {
+      const enrichment = lookupItem(sku, itemColor);
+      if (enrichment && enrichment.division && enrichment.division !== 'Unknown') {
+        return enrichment.division.trim().toUpperCase();
+      }
+      const deduced = deduceCategoryAndDivisionFromCode(code);
+      if (deduced && deduced.division && deduced.division !== 'Unknown') {
+        return deduced.division.trim().toUpperCase();
+      }
+      return 'APPAREL';
+    }
+    if (clean !== 'UNKNOWN' && clean !== '') {
+      return clean;
+    }
+  }
+  const enrichment = lookupItem(sku, itemColor);
+  if (enrichment && enrichment.division && enrichment.division !== 'Unknown') {
+    return enrichment.division.trim().toUpperCase();
+  }
+  const deduced = deduceCategoryAndDivisionFromCode(code);
+  if (deduced && deduced.division && deduced.division !== 'Unknown') {
+    return deduced.division.trim().toUpperCase();
+  }
+  return 'APPAREL';
 };
 
 const getTierStyle = (tier) => {
@@ -649,7 +693,7 @@ Dyno Dashboard Auto-Mail`
           formattedDate: row.formattedDate || 'Unknown',
           fy: row.fy || '2026',
           priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-          division: row.division || 'Unknown',
+          division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
           channel_name: normalizeChannelName(row.channel_name),
           categories: row.categories || 'Unknown',
           item_color: row.item_color || 'Unknown',
@@ -692,7 +736,7 @@ Dyno Dashboard Auto-Mail`
                 formattedDate: row.formattedDate || 'Unknown',
                 fy: row.fy || '2026',
                 priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-                division: row.division || 'Unknown',
+                division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
                 channel_name: normalizeChannelName(row.channel_name),
                 categories: row.categories || 'Unknown',
                 item_color: row.item_color || 'Unknown',
@@ -724,7 +768,7 @@ Dyno Dashboard Auto-Mail`
             formattedDate: row.formattedDate || 'Unknown',
             fy: row.fy || '2026',
             priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-            division: row.division || 'Unknown',
+            division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
             channel_name: normalizeChannelName(row.channel_name),
             categories: row.categories || 'Unknown',
             item_color: row.item_color || 'Unknown',
@@ -1218,7 +1262,7 @@ Dyno Dashboard Auto-Mail`
                   channel_name: normalizeChannelName(row.channel_name),
                   item_color: row.item_color || 'Unknown',
                   return_qty: parseFloat(row.return_qty) || 0,
-                    division: row.division || 'Unknown',
+                    division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                     categories: row.categories || 'Unknown',
                     total: parseFloat(row.total || row.price || 0) || 0,
                     return_type: row.return_type || row.returntype || '',
@@ -1308,7 +1352,7 @@ Dyno Dashboard Auto-Mail`
                 formattedDate: formattedDate || 'Unknown',
                 fy: fyVal,
                 priceVal: parsedPriceVal,
-                division: row.division || 'Unknown',
+                division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                 channel_name: normalizeChannelName(row.channel_name || row.channelname || row.channel),
                 categories: row.categories || row.category || 'Unknown',
                 item_color: row.item_color || row.itemcolor || row.barcode || 'Unknown',
@@ -2989,9 +3033,9 @@ Dyno Dashboard Auto-Mail`
       const month = row.monthName || 'Unknown';
       const date = row.formattedDate || 'Unknown';
       const channel = normalizeChannelName(row.channel_name) || 'OTHER';
-      const division = row.division || 'Unknown';
-      const category = row.categories || row.category || 'Unknown';
       const sku = row.item_color || row.itemcolor || row.barcode || '';
+      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
+      const category = row.categories || row.category || 'Unknown';
       const fy = row.fy || '2026';
 
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
@@ -3059,9 +3103,9 @@ Dyno Dashboard Auto-Mail`
       const month = row.monthName || 'Unknown';
       const date = row.formattedDate || 'Unknown';
       const channel = normalizeChannelName(row.channel_name) || 'OTHER';
-      const division = row.division || 'Unknown';
-      const category = row.categories || row.category || 'Unknown';
       const sku = row.item_color || row.itemcolor || row.barcode || '';
+      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
+      const category = row.categories || row.category || 'Unknown';
 
       if (selectedMonthPrev.length > 0 && !selectedMonthPrev.includes(month)) return false;
       if (selectedDatePrev !== 'All' && date !== selectedDatePrev) return false;
@@ -3170,7 +3214,8 @@ Dyno Dashboard Auto-Mail`
 
       const dateKey = row.formattedDate || 'Unknown';
       const channel = normalizeChannelName(row.channel_name) || 'OTHER';
-      const division = row.division || 'Unknown';
+      const sku = row.item_color || row.itemcolor || row.barcode || '';
+      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
       const category = row.categories || 'Unknown';
 
       if (!salesByDate[dateKey]) salesByDate[dateKey] = { sales: 0, units: 0, parsedDate: row.parsedDate };
@@ -3208,7 +3253,7 @@ Dyno Dashboard Auto-Mail`
     return {
       dateData,
       channelData: formatChart(salesByChannel).slice(0, 5),
-      divisionData: formatChart(salesByDivision),
+      divisionData: formatChart(salesByDivision).filter(entry => entry.value > 0),
       categoryData: formatChart(salesByCategory).slice(0, 5)
     };
   }, [prevFilteredData, insightType]);
@@ -3375,9 +3420,9 @@ Dyno Dashboard Auto-Mail`
 
       const dateKey = row.formattedDate || 'Unknown';
       const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
-      const division = row.division || 'Unknown';
-      const category = row.categories || row.category || 'Unknown';
       const sku = row.item_color || row.itemcolor || row.barcode || '';
+      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
+      const category = row.categories || row.category || 'Unknown';
 
       if (!salesByDate[dateKey]) salesByDate[dateKey] = { sales: 0, units: 0, parsedDate: row.parsedDate };
       salesByDate[dateKey].sales += val;
@@ -3418,7 +3463,7 @@ Dyno Dashboard Auto-Mail`
     return {
       dateData,
       channelData: formatChart(salesByChannel).slice(0, 5),
-      divisionData: formatChart(salesByDivision),
+      divisionData: formatChart(salesByDivision).filter(entry => entry.value > 0),
       categoryData: formatChart(salesByCategory).slice(0, 5),
       genderData: Object.entries(salesByGender)
         .map(([name, dataObj]) => ({ 
@@ -3880,9 +3925,11 @@ Dyno Dashboard Auto-Mail`
       const isRevenue = insightType === 'revenue' && payload[0].dataKey !== 'asp';
       const val = payload[0].payload.value || payload[0].value;
       
+      const title = label || payload[0]?.name || payload[0]?.payload?.name || '';
+      
       return (
         <div className="custom-tooltip">
-          <p className="label">{label}</p>
+          {title && <p className="label">{title}</p>}
           <p className="value" style={{ color: payload[0].color || 'var(--accent-color)' }}>
             {payload[0].dataKey === 'asp' 
               ? `ASP: ${formatCurrency(val)}`
@@ -5008,9 +5055,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                               style={{ cursor: 'pointer' }}
                             >
                               {prevChartsData.divisionData.map((entry, index) => {
-                                const name = (entry.name || '').toLowerCase();
-                                const isFootwear = name.includes('footwear');
-                                const fill = isFootwear ? '#00f2c4' : '#ba54f5';
+                                const fill = getDivisionColor(entry.name);
                                 return <Cell key={`cell-${index}`} fill={fill} />;
                               })}
                             </Pie>
@@ -7018,9 +7063,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                               style={{ cursor: 'pointer' }}
                             >
                               {chartsData.divisionData.map((entry, index) => {
-                                const name = (entry.name || '').toLowerCase();
-                                const isFootwear = name.includes('footwear');
-                                const fill = isFootwear ? '#00f2c4' : '#ba54f5';
+                                const fill = getDivisionColor(entry.name);
                                 return <Cell key={`cell-${index}`} fill={fill} />;
                               })}
                             </Pie>
