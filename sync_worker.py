@@ -493,8 +493,9 @@ def audit_and_reconcile_yesterday(admin_token, threshold_diff=10, force=False):
         manual_file_found = None
         for f in all_files:
             fname = f.get("name", "")
-            if (fname.startswith("[REALTIME_SYNC]") or fname.startswith("[INVENTORY]") or 
-                fname.startswith("[LAUNCH_DATES]") or fname.startswith("[RETURN]") or "FY25" in fname or "[DAILY_SYNC]" in fname.upper()):
+            if fname.startswith("[") or "FY25" in fname or "[DAILY_SYNC]" in fname.upper():
+                continue
+            if not any(fname.lower().endswith(ext) for ext in [".xlsx", ".xls", ".csv"]):
                 continue
             
             fname_lower = fname.lower()
