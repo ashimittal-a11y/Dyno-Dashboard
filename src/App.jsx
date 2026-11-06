@@ -285,6 +285,51 @@ const correctParsedDate = (dateObj, fy) => {
   return dateObj;
 };
 
+const CALENDAR_MONTHS_LIST = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+];
+
+const sortMonthsChronologicalDescending = (monthList, selectedYear) => {
+  if (!Array.isArray(monthList)) return [];
+
+  const now = new Date();
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const istNow = new Date(now.getTime() + istOffsetMs);
+  const actualCurrentYear = istNow.getUTCFullYear();
+  const actualCurrentMonthIdx = istNow.getUTCMonth(); // 0 for Jan, 10 for Nov
+
+  let targetTopMonthIdx = actualCurrentMonthIdx;
+
+  if (selectedYear && selectedYear !== 'All') {
+    const match = String(selectedYear).match(/\d{4}|\d{2}/);
+    if (match) {
+      let yearNum = parseInt(match[0], 10);
+      if (yearNum < 100) yearNum += 2000;
+      if (yearNum < actualCurrentYear) {
+        // For past completed years, December is the latest month
+        targetTopMonthIdx = 11;
+      } else if (yearNum === actualCurrentYear) {
+        targetTopMonthIdx = actualCurrentMonthIdx;
+      }
+    }
+  }
+
+  return [...monthList].sort((a, b) => {
+    if (a === 'Unknown') return 1;
+    if (b === 'Unknown') return -1;
+    const idxA = CALENDAR_MONTHS_LIST.indexOf(a);
+    const idxB = CALENDAR_MONTHS_LIST.indexOf(b);
+    if (idxA === -1 && idxB === -1) return 0;
+    if (idxA === -1) return 1;
+    if (idxB === -1) return -1;
+
+    const rankA = (targetTopMonthIdx - idxA + 12) % 12;
+    const rankB = (targetTopMonthIdx - idxB + 12) % 12;
+    return rankA - rankB;
+  });
+};
+
 const getGenderFromItemColor = (itemColor) => {
   if (!itemColor) return 'Unisex';
   const clean = String(itemColor).trim().toUpperCase();
@@ -2977,7 +3022,7 @@ Dyno Dashboard Auto-Mail`
     });
 
     return {
-      months: Array.from(months).sort((a, b) => monthOrder.indexOf(a) - monthOrder.indexOf(b)),
+      months: sortMonthsChronologicalDescending(Array.from(months), selectedFY),
       dates: sortedDates,
       divisions: Array.from(divisions).sort(),
       channels: Array.from(channels).sort(),
@@ -2985,10 +3030,9 @@ Dyno Dashboard Auto-Mail`
     };
   }, [data, selectedMonth, selectedFY]);
 
-  const goalsMonths = useMemo(() => [
-    "April", "May", "June", "July", "August", "September", "October", "November", "December",
-    "January", "February", "March"
-  ], []);
+  const goalsMonths = useMemo(() => {
+    return sortMonthsChronologicalDescending(CALENDAR_MONTHS_LIST, selectedFY);
+  }, [selectedFY]);
 
   const filteredData = useMemo(() => {
     return data.filter(row => {
@@ -3162,7 +3206,7 @@ Dyno Dashboard Auto-Mail`
     });
 
     return {
-      months: Array.from(months).sort((a, b) => monthOrder.indexOf(a) - monthOrder.indexOf(b)),
+      months: sortMonthsChronologicalDescending(Array.from(months), '2025'),
       dates: sortedDates,
       divisions: Array.from(divisions).sort(),
       channels: Array.from(channels).sort(),
