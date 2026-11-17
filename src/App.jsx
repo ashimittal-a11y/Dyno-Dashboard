@@ -285,6 +285,46 @@ const correctParsedDate = (dateObj, fy) => {
   return dateObj;
 };
 
+const MONTH_INDEX_MAP = {
+  'january': '01', 'february': '02', 'march': '03', 'april': '04',
+  'may': '05', 'june': '06', 'july': '07', 'august': '08',
+  'september': '09', 'october': '10', 'november': '11', 'december': '12'
+};
+
+const getIstDateString = (dateVal) => {
+  if (!dateVal) return null;
+  const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+  if (isNaN(d.getTime())) return null;
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const istDate = new Date(d.getTime() + istOffsetMs);
+  const y = istDate.getUTCFullYear();
+  const m = String(istDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(istDate.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getRowDateIso = (row) => {
+  if (!row) return null;
+  if (row.parsedDate) {
+    const s = getIstDateString(row.parsedDate);
+    if (s) return s;
+  }
+  if (row.formattedDate && row.formattedDate !== 'Unknown') {
+    const parts = row.formattedDate.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      const day = parts[0].padStart(2, '0');
+      const monthStr = parts[1].toLowerCase();
+      const monthNum = MONTH_INDEX_MAP[monthStr];
+      if (monthNum) {
+        const fyNum = parseInt(row.fy, 10) || 2026;
+        const year = (parseInt(monthNum, 10) >= 4) ? fyNum : fyNum + 1;
+        return `${year}-${monthNum}-${day}`;
+      }
+    }
+  }
+  return null;
+};
+
 const CALENDAR_MONTHS_LIST = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December"
@@ -1620,9 +1660,9 @@ Dyno Dashboard Auto-Mail`
 
       // Filter sales data in the date range with inclusive boundaries
       const filteredSalesForReport = data.filter(row => {
-        if (!row.parsedDate) return false;
-        const d = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        return d >= start && d <= end;
+        const rowDateStr = getRowDateIso(row);
+        if (!rowDateStr) return false;
+        return rowDateStr >= saleReportStartDate && rowDateStr <= saleReportEndDate;
       });
 
       if (filteredSalesForReport.length === 0) {
@@ -1632,9 +1672,9 @@ Dyno Dashboard Auto-Mail`
       }
 
       const matchingReturns = returnData.filter(row => {
-        if (!row.parsedDate) return false;
-        const d = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        return d >= start && d <= end;
+        const rowDateStr = getRowDateIso(row);
+        if (!rowDateStr) return false;
+        return rowDateStr >= saleReportStartDate && rowDateStr <= saleReportEndDate;
       });
 
       await exportCompleteSalesReport({
@@ -1674,30 +1714,30 @@ Dyno Dashboard Auto-Mail`
 
       if (!effectiveStart || !effectiveEnd) {
         if (selectedDate && selectedDate !== 'All') {
-          const match = filteredData.find(r => r.formattedDate === selectedDate && r.parsedDate);
-          if (match && match.parsedDate) {
-            const d = formatDateToYYYYMMDD(match.parsedDate);
-            effectiveStart = d;
-            effectiveEnd = d;
+          const match = filteredData.find(r => r.formattedDate === selectedDate);
+          if (match) {
+            const d = getRowDateIso(match) || (match.parsedDate ? formatDateToYYYYMMDD(match.parsedDate) : '');
+            if (d) {
+              effectiveStart = d;
+              effectiveEnd = d;
+            }
           }
         }
       }
 
       if (!effectiveStart || !effectiveEnd) {
-        let minT = Infinity;
-        let maxT = -Infinity;
+        let minDateStr = null;
+        let maxDateStr = null;
         filteredData.forEach(r => {
-          if (r.parsedDate) {
-            const t = (r.parsedDate instanceof Date ? r.parsedDate : new Date(r.parsedDate)).getTime();
-            if (!isNaN(t)) {
-              if (t < minT) minT = t;
-              if (t > maxT) maxT = t;
-            }
+          const dStr = getRowDateIso(r);
+          if (dStr) {
+            if (!minDateStr || dStr < minDateStr) minDateStr = dStr;
+            if (!maxDateStr || dStr > maxDateStr) maxDateStr = dStr;
           }
         });
-        if (minT !== Infinity && maxT !== -Infinity) {
-          effectiveStart = formatDateToYYYYMMDD(new Date(minT));
-          effectiveEnd = formatDateToYYYYMMDD(new Date(maxT));
+        if (minDateStr && maxDateStr) {
+          effectiveStart = minDateStr;
+          effectiveEnd = maxDateStr;
         } else {
           const todayStr = formatDateToYYYYMMDD(new Date());
           effectiveStart = todayStr;
@@ -3010,8 +3050,14 @@ Dyno Dashboard Auto-Mail`
     
     const dateMap = new Map();
     data.forEach(row => {
-      if(row.parsedDate && row.formattedDate) {
-        dateMap.set(row.formattedDate, row.parsedDate.getTime());
+      if (row.formattedDate && row.formattedDate !== 'Unknown') {
+        let t = 0;
+        if (row.parsedDate) {
+          t = (row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate)).getTime();
+        }
+        if (!dateMap.has(row.formattedDate) && !isNaN(t) && t > 0) {
+          dateMap.set(row.formattedDate, t);
+        }
       }
     });
 
@@ -3035,6 +3081,13 @@ Dyno Dashboard Auto-Mail`
   }, [selectedFY]);
 
   const filteredData = useMemo(() => {
+    let effectiveStart = startDate;
+    let effectiveEnd = endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
+    }
+    const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
+
     return data.filter(row => {
       const month = row.monthName || 'Unknown';
       const date = row.formattedDate || 'Unknown';
@@ -3045,8 +3098,6 @@ Dyno Dashboard Auto-Mail`
       const fy = row.fy || 'FY26-27';
 
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
-      if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
-      if (selectedDate !== 'All' && date !== selectedDate) return false;
       if (selectedDivision !== 'All' && division !== selectedDivision) return false;
       if (selectedChannels.length > 0 && !selectedChannels.includes(channel)) return false;
       if (selectedCategories.length > 0 && !selectedCategories.includes(category)) return false;
@@ -3054,18 +3105,15 @@ Dyno Dashboard Auto-Mail`
       const gender = getGenderFromItemColor(sku);
       if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
 
-      // Custom date-range filtering (inclusive of start and end days)
-      if (startDate && row.parsedDate) {
-        const startBoundary = new Date(startDate);
-        startBoundary.setHours(0, 0, 0, 0);
-        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        if (rowD < startBoundary) return false;
-      }
-      if (endDate && row.parsedDate) {
-        const endBoundary = new Date(endDate);
-        endBoundary.setHours(23, 59, 59, 999);
-        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        if (rowD > endBoundary) return false;
+      // Custom date-range filtering takes precedence over month/date dropdowns
+      if (hasCustomRange) {
+        const rowDateStr = getRowDateIso(row);
+        if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return false;
+        if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return false;
+        if ((effectiveStart || effectiveEnd) && !rowDateStr) return false;
+      } else {
+        if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
+        if (selectedDate !== 'All' && date !== selectedDate) return false;
       }
 
       return true;
@@ -3073,6 +3121,13 @@ Dyno Dashboard Auto-Mail`
   }, [data, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
 
   const filteredReturnData = useMemo(() => {
+    let effectiveStart = startDate;
+    let effectiveEnd = endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
+    }
+    const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
+
     return returnData.filter(row => {
       const month = row.monthName || 'Unknown';
       const date = row.formattedDate || 'Unknown';
@@ -3083,8 +3138,6 @@ Dyno Dashboard Auto-Mail`
       const fy = row.fy || '2026';
 
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
-      if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
-      if (selectedDate !== 'All' && date !== selectedDate) return false;
       if (selectedChannels.length > 0 && !selectedChannels.includes(channel)) return false;
       if (selectedDivision !== 'All' && division !== selectedDivision) return false;
       if (selectedCategories.length > 0 && !selectedCategories.includes(category)) return false;
@@ -3092,18 +3145,15 @@ Dyno Dashboard Auto-Mail`
       const gender = getGenderFromItemColor(sku);
       if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
 
-      // Custom date-range filtering for returns
-      if (startDate && row.parsedDate) {
-        const startBoundary = new Date(startDate);
-        startBoundary.setHours(0, 0, 0, 0);
-        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        if (rowD < startBoundary) return false;
-      }
-      if (endDate && row.parsedDate) {
-        const endBoundary = new Date(endDate);
-        endBoundary.setHours(23, 59, 59, 999);
-        const rowD = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
-        if (rowD > endBoundary) return false;
+      // Custom date-range filtering takes precedence over month/date dropdowns
+      if (hasCustomRange) {
+        const rowDateStr = getRowDateIso(row);
+        if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return false;
+        if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return false;
+        if ((effectiveStart || effectiveEnd) && !rowDateStr) return false;
+      } else {
+        if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
+        if (selectedDate !== 'All' && date !== selectedDate) return false;
       }
       
       return true;
@@ -3194,8 +3244,14 @@ Dyno Dashboard Auto-Mail`
     
     const dateMap = new Map();
     fy25Data.forEach(row => {
-      if(row.parsedDate && row.formattedDate) {
-        dateMap.set(row.formattedDate, row.parsedDate.getTime());
+      if (row.formattedDate && row.formattedDate !== 'Unknown') {
+        let t = 0;
+        if (row.parsedDate) {
+          t = (row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate)).getTime();
+        }
+        if (!dateMap.has(row.formattedDate) && !isNaN(t) && t > 0) {
+          dateMap.set(row.formattedDate, t);
+        }
       }
     });
 
@@ -3629,7 +3685,14 @@ Dyno Dashboard Auto-Mail`
 
   useEffect(() => {
     setTopSellingPage(1);
-  }, [skuSearchQuery, skuSortField, skuSortDirection, skuTierFilter, skuMinUnitsFilter, skuMinReturnPctFilter, skuInventoryStockFilter, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY]);
+  }, [skuSearchQuery, skuSortField, skuSortDirection, skuTierFilter, skuMinUnitsFilter, skuMinReturnPctFilter, skuInventoryStockFilter, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
+
+  // Safety guard: If selectedDate is set but does not exist in the available dates for current selection, reset it to 'All'
+  useEffect(() => {
+    if (selectedDate !== 'All' && filterOptions.dates.length > 0 && !filterOptions.dates.includes(selectedDate)) {
+      setSelectedDate('All');
+    }
+  }, [filterOptions.dates, selectedDate]);
 
   const totalTopSellingPages = Math.ceil(skuAnalysisData.length / 50) || 1;
   const paginatedSkuAnalysisData = useMemo(() => {
@@ -3761,11 +3824,24 @@ Dyno Dashboard Auto-Mail`
 
   const productList = useMemo(() => {
     if (!data.length) return [];
+    let effectiveStart = startDate;
+    let effectiveEnd = endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
+    }
+    const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
     
     // Filter data by selected month, date, and channels first if applicable
     const filteredForList = data.filter(row => {
-      if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return false;
-      if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return false;
+      if (hasCustomRange) {
+        const rowDateStr = getRowDateIso(row);
+        if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return false;
+        if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return false;
+        if ((effectiveStart || effectiveEnd) && !rowDateStr) return false;
+      } else {
+        if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return false;
+        if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return false;
+      }
       if (selectedChannels.length > 0) {
         const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
         if (!selectedChannels.includes(channel)) return false;
@@ -3779,18 +3855,30 @@ Dyno Dashboard Auto-Mail`
       if (p) products.add(p);
     });
     return Array.from(products).sort();
-  }, [data, selectedMonth, selectedDate, selectedChannels]);
+  }, [data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const productSizeData = useMemo(() => {
     if (!selectedProduct || !data.length) return null;
+    let effectiveStart = startDate;
+    let effectiveEnd = endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
+    }
+    const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
     
     const sizeMap = {};
     let totalUnits = 0;
 
     data.forEach(row => {
-      // Apply Month, Date, and Channel filters to the specific product data
-      if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return;
-      if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return;
+      if (hasCustomRange) {
+        const rowDateStr = getRowDateIso(row);
+        if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return;
+        if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return;
+        if ((effectiveStart || effectiveEnd) && !rowDateStr) return;
+      } else {
+        if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return;
+        if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return;
+      }
       if (selectedChannels.length > 0) {
         const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
         if (!selectedChannels.includes(channel)) return;
@@ -3816,18 +3904,31 @@ Dyno Dashboard Auto-Mail`
       totalUnits,
       topSize
     };
-  }, [selectedProduct, data, selectedMonth, selectedDate, selectedChannels]);
+  }, [selectedProduct, data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const productChannelReturnData = useMemo(() => {
     if (!selectedProductReturn || !data.length) return null;
+    let effectiveStart = startDate;
+    let effectiveEnd = endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
+    }
+    const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
     
     const channelMap = {};
     let totalUnits = 0;
     let totalReturns = 0;
 
     data.forEach(row => {
-      if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return;
-      if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return;
+      if (hasCustomRange) {
+        const rowDateStr = getRowDateIso(row);
+        if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return;
+        if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return;
+        if ((effectiveStart || effectiveEnd) && !rowDateStr) return;
+      } else {
+        if (selectedMonth.length > 0 && !selectedMonth.includes(row.monthName)) return;
+        if (selectedDate !== 'All' && row.formattedDate !== selectedDate) return;
+      }
       if (selectedChannels.length > 0) {
         const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
         if (!selectedChannels.includes(channel)) return;
@@ -3872,7 +3973,7 @@ Dyno Dashboard Auto-Mail`
       totalReturns,
       overallReturnPct
     };
-  }, [selectedProductReturn, data, filteredReturnData, selectedMonth, selectedDate, selectedChannels]);
+  }, [selectedProductReturn, data, filteredReturnData, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const goalMetrics = useMemo(() => {
     if (!data.length) return null;
@@ -4698,6 +4799,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                     setSelectedFY(val);
                     setSelectedMonth([]);
                     setSelectedDate('All');
+                    setStartDate('');
+                    setEndDate('');
                   }} 
                   placeholder="Select Year" 
                 />
@@ -4707,6 +4810,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   onChange={(val) => {
                     setSelectedMonth(val);
                     setSelectedDate('All');
+                    setStartDate('');
+                    setEndDate('');
                   }} 
                   placeholder="All Months" 
                 />
@@ -6508,6 +6613,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                       setSelectedFY(val);
                       setSelectedMonth([]);
                       setSelectedDate('All');
+                      setStartDate('');
+                      setEndDate('');
                     }} 
                     placeholder="Select Year" 
                   />
@@ -6518,6 +6625,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   onChange={(val) => {
                     setSelectedMonth(val);
                     setSelectedDate('All'); // Reset date filter
+                    setStartDate('');
+                    setEndDate('');
                   }} 
                   placeholder="All Months" 
                 />
@@ -6528,10 +6637,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                     options={filterOptions.dates} 
                     onChange={(val) => {
                       setSelectedDate(val);
-                      if (val !== 'All') {
-                        setStartDate('');
-                        setEndDate('');
-                      }
+                      setStartDate('');
+                      setEndDate('');
                     }} 
                     placeholder="All Dates" 
                   />
@@ -6564,8 +6671,10 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                         aria-label="Start Date"
                         value={startDate}
                         onChange={(e) => {
-                          setStartDate(e.target.value);
+                          const val = e.target.value;
+                          setStartDate(val);
                           if (selectedDate !== 'All') setSelectedDate('All');
+                          if (selectedMonth.length > 0) setSelectedMonth([]);
                           setExportError('');
                         }}
                         className="dashboard-date-input"
@@ -6577,8 +6686,10 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                         aria-label="End Date"
                         value={endDate}
                         onChange={(e) => {
-                          setEndDate(e.target.value);
+                          const val = e.target.value;
+                          setEndDate(val);
                           if (selectedDate !== 'All') setSelectedDate('All');
+                          if (selectedMonth.length > 0) setSelectedMonth([]);
                           setExportError('');
                         }}
                         className="dashboard-date-input"
