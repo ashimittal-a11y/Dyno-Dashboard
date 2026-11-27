@@ -24,6 +24,7 @@ import {
   parseCancellationFile, 
   clearCancellations 
 } from './cancellationStorage';
+import { supabase } from '../supabaseClient';
 import { calculateFinanceMetrics } from './financeMetrics.js';
 import { 
   FINANCE_CHANNEL_RULES,
@@ -50,23 +51,29 @@ const formatUnits = (val) => {
 export const FinanceSection = ({
   salesData = [],
   returnData = [],
+  cancellationData: propCancellationData = [],
+  allCancellationData = [],
   allSalesData = [],
   selectedMonth = ['July'],
   selectedFY = '2026',
   selectedChannels = [],
   userRole = 'viewer',
   getChannelColor,
-  onReturnUpload
+  onReturnUpload,
+  onCancellationUpload
 }) => {
   // Primary month name derived directly from the main top filter
   const primaryMonth = useMemo(() => {
     if (Array.isArray(selectedMonth) && selectedMonth.length > 0) {
-      return selectedMonth[0];
+      const first = selectedMonth[0];
+      if (first && first !== 'All' && first !== 'All Months') {
+        return first;
+      }
     }
-    if (typeof selectedMonth === 'string' && selectedMonth !== 'All') {
+    if (typeof selectedMonth === 'string' && selectedMonth !== 'All' && selectedMonth !== 'All Months') {
       return selectedMonth;
     }
-    return 'September';
+    return 'All Months';
   }, [selectedMonth]);
 
   // Normalized month key for finance rules (April-Sept, and September Onwards for Oct+)
@@ -103,11 +110,17 @@ export const FinanceSection = ({
   const [ratesSaveSuccess, setRatesSaveSuccess] = useState(false);
   const [activeEditMonth, setActiveEditMonth] = useState(activeRuleMonth);
 
-  // Load cancellations when primary month or year changes
+  // Load cancellations when primary month or year changes or when prop updates
   useEffect(() => {
-    const loaded = loadCancellations(primaryMonth, selectedFY);
-    setCancellationsData(loaded);
-  }, [primaryMonth, selectedFY]);
+    if (propCancellationData && propCancellationData.length > 0) {
+      // Supabase has cancellation data loaded in the app; respect active filter
+      setCancellationsData(propCancellationData);
+    } else {
+      // Fallback to localStorage or default dataset if database has no cancellation records for this filter
+      const loaded = loadCancellations(primaryMonth, selectedFY);
+      setCancellationsData(loaded && loaded.length > 0 ? loaded : []);
+    }
+  }, [primaryMonth, selectedFY, propCancellationData]);
 
   // Compute all financial metrics dynamically from the filtered datasets
   const metrics = useMemo(() => {
@@ -183,9 +196,65 @@ export const FinanceSection = ({
     try {
       const res = await parseCancellationFile(file, primaryMonth, selectedFY);
       setCancellationsData(res.rows);
+
+      // Persist to Supabase uploaded_files table in chunks of 1000 records
+      let dbSaved = false;
+      try {
+        if (supabase) {
+          const targetMonth = res.month || (primaryMonth !== 'All Months' ? primaryMonth : 'October');
+          const targetYear = res.year || selectedFY;
+          const partSize = 1000;
+          const numParts = Math.max(1, Math.ceil(res.rows.length / partSize));
+
+          // 1. Remove existing files for this month and year to prevent duplicates
+          const { data: existingFiles } = await supabase
+            .from('uploaded_files')
+            .select('id, name')
+            .like('name', `[CANCELLATION] ${targetMonth} ${targetYear}%`);
+
+          if (existingFiles && existingFiles.length > 0) {
+            for (const ef of existingFiles) {
+              await supabase.from('uploaded_files').delete().eq('id', ef.id);
+            }
+          }
+
+          // 2. Insert new chunked files
+          for (let i = 0; i < numParts; i++) {
+            const partRows = res.rows.slice(i * partSize, (i + 1) * partSize);
+            const partName = numParts > 1
+              ? `[CANCELLATION] ${targetMonth} ${targetYear} (Part ${i + 1}/${numParts})`
+              : `[CANCELLATION] ${targetMonth} ${targetYear}`;
+
+            const { error: insErr } = await supabase.from('uploaded_files').insert([{
+              name: partName,
+              upload_date: new Date().toISOString(),
+              record_count: partRows.length,
+              data: partRows
+            }]);
+
+            if (insErr) {
+              console.warn('Chunk upload note:', insErr.message);
+              break;
+            }
+            if (i < numParts - 1) {
+              await new Promise(r => setTimeout(r, 200));
+            }
+          }
+          dbSaved = true;
+
+          // Notify parent App component to refresh uploadedFiles in global state
+          if (typeof onCancellationUpload === 'function') {
+            onCancellationUpload();
+          }
+        }
+      } catch (dbErr) {
+        console.warn('Database persistence notice:', dbErr.message);
+      }
+
+      const orderCountText = res.ordersCount > 0 ? `${formatUnits(res.ordersCount)} orders, ` : '';
       setUploadStatus({
         success: true,
-        message: `Successfully ingested "${res.fileName}"! ${formatUnits(res.totalUnits)} cancelled units (${formatINR(res.totalPrice)}) registered.`
+        message: `Successfully ingested "${res.fileName}"! ${orderCountText}${formatUnits(res.totalUnits)} cancelled units (${formatINR(res.totalPrice)}) registered${dbSaved ? ' and saved to database' : ''}.`
       });
     } catch (err) {
       setUploadStatus({
@@ -198,13 +267,33 @@ export const FinanceSection = ({
     }
   };
 
-  const handleResetCancellations = () => {
-    clearCancellations(primaryMonth, selectedFY);
-    const reloaded = loadCancellations(primaryMonth, selectedFY);
+  const handleResetCancellations = async () => {
+    const targetMonth = primaryMonth !== 'All Months' ? primaryMonth : 'July';
+    clearCancellations(targetMonth, selectedFY);
+    try {
+      if (supabase) {
+        const { data: existingFiles } = await supabase
+          .from('uploaded_files')
+          .select('id, name')
+          .like('name', `[CANCELLATION] ${targetMonth} ${selectedFY}%`);
+
+        if (existingFiles && existingFiles.length > 0) {
+          for (const ef of existingFiles) {
+            await supabase.from('uploaded_files').delete().eq('id', ef.id);
+          }
+        }
+        if (typeof onCancellationUpload === 'function') {
+          onCancellationUpload();
+        }
+      }
+    } catch (e) {
+      console.warn('Reset cleanup notice:', e);
+    }
+    const reloaded = loadCancellations(targetMonth, selectedFY);
     setCancellationsData(reloaded);
     setUploadStatus({
       success: true,
-      message: `Reset to default cancellation dataset for ${primaryMonth} ${selectedFY}.`
+      message: `Reset to default cancellation dataset for ${targetMonth} ${selectedFY}.`
     });
   };
 
@@ -355,7 +444,7 @@ export const FinanceSection = ({
               {formatINR(metrics.cancellations.revenue)}
             </div>
             <div className="metric-subtitle">
-              <span>{formatUnits(metrics.cancellations.units)} Cancelled Units</span>
+              <span>{formatUnits(metrics.cancellations.orders || metrics.cancellations.units)} Orders • {formatUnits(metrics.cancellations.units)} Units</span>
               <span className="badge-pill badge-purple-clean">
                 {metrics.cancellations.rate.toFixed(1)}% Rate
               </span>
@@ -364,9 +453,9 @@ export const FinanceSection = ({
 
           <div className="card-bottom-pills">
             <div className="submetric-row">
-              <span className="submetric-label">Month Dataset:</span>
+              <span className="submetric-label">Cancelled Orders:</span>
               <span className="submetric-val" style={{ color: '#e2d9fc' }}>
-                {primaryMonth} {selectedFY}
+                {formatUnits(metrics.cancellations.orders || 0)}
               </span>
             </div>
             <div className="submetric-row">

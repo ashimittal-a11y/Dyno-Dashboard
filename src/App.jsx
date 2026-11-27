@@ -9,8 +9,9 @@ import {
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName, isExcludedDailySyncFile } from './sync/supabaseSync.js';
-import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode } from './sales/itemDirectory.js';
+import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
+import { getCachedFiles, saveFilesToCache, pruneOldCache } from './sync/dbCache.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
   return (
@@ -440,6 +441,26 @@ const resolveDivision = (rowDivision, sku, itemColor) => {
   return 'APPAREL';
 };
 
+const resolveCategory = (rowCategory, sku, itemColor) => {
+  const code = itemColor || sku || '';
+  if (rowCategory && typeof rowCategory === 'string') {
+    const clean = rowCategory.trim();
+    const upper = clean.toUpperCase();
+    if (upper !== 'UNKNOWN' && upper !== 'APPAREL' && upper !== 'FOOTWEAR' && upper !== 'ACCESSORIES' && upper !== '') {
+      return normalizeCategory(clean, null, code);
+    }
+  }
+  const enrichment = lookupItem(sku, itemColor);
+  if (enrichment && enrichment.categories && enrichment.categories !== 'Unknown') {
+    return normalizeCategory(enrichment.categories, null, code);
+  }
+  const deduced = deduceCategoryAndDivisionFromCode(code);
+  if (deduced && deduced.categories && deduced.categories !== 'Unknown') {
+    return normalizeCategory(deduced.categories, null, code);
+  }
+  return 'Unknown';
+};
+
 const getTierStyle = (tier) => {
   if (tier === 'golden') {
     return {
@@ -780,7 +801,7 @@ Dyno Dashboard Auto-Mail`
           priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
           division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
           channel_name: normalizeChannelName(row.channel_name),
-          categories: row.categories || 'Unknown',
+          categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
           item_color: row.item_color || 'Unknown',
           item_type_size: row.item_type_size || 'Unknown'
         }));
@@ -823,7 +844,7 @@ Dyno Dashboard Auto-Mail`
                 priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
                 division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
                 channel_name: normalizeChannelName(row.channel_name),
-                categories: row.categories || 'Unknown',
+                categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
                 item_color: row.item_color || 'Unknown',
                 item_type_size: row.item_type_size || 'Unknown'
               }));
@@ -855,7 +876,7 @@ Dyno Dashboard Auto-Mail`
             priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
             division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
             channel_name: normalizeChannelName(row.channel_name),
-            categories: row.categories || 'Unknown',
+            categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
             item_color: row.item_color || 'Unknown',
             item_type_size: row.item_type_size || 'Unknown'
           }));
@@ -1299,15 +1320,46 @@ Dyno Dashboard Auto-Mail`
     // Filter BEFORE downloading/importing
     const eligibleFiles = (files || []).filter(f => !isExcludedDailySyncFile(f.name));
     if (eligibleFiles.length === 0) return;
-    setProgress({ active: true, current: 0, total: eligibleFiles.length });
+
+    let missingFiles = eligibleFiles;
+
+    // Fast local cache check from IndexedDB
+    try {
+      const { cachedMap, missingFiles: uncached } = await getCachedFiles(eligibleFiles);
+      const cachedIds = Object.keys(cachedMap);
+
+      if (cachedIds.length > 0) {
+        setUploadedFiles(prev => prev.map(f => cachedMap[f.id] ? { ...f, data: cachedMap[f.id] } : f));
+      }
+
+      missingFiles = uncached;
+      pruneOldCache(eligibleFiles.map(f => f.id)).catch(() => {});
+    } catch (cacheErr) {
+      console.warn('[dbCache] Cache load notice:', cacheErr);
+      missingFiles = eligibleFiles;
+    }
+
+    if (missingFiles.length === 0) {
+      if (typeof setProgress === 'function') {
+        setProgress({ active: false, current: 0, total: 0 });
+      }
+      return;
+    }
+
+    if (typeof setProgress === 'function') {
+      setProgress({ active: true, current: 0, total: missingFiles.length });
+    }
     let completedCount = 0;
     
     // Group files into batches of 15 to query multiple files in a single HTTP request
     const batchSize = 15;
     const batches = [];
-    for (let i = 0; i < eligibleFiles.length; i += batchSize) {
-      batches.push(eligibleFiles.slice(i, i + batchSize));
+    for (let i = 0; i < missingFiles.length; i += batchSize) {
+      batches.push(missingFiles.slice(i, i + batchSize));
     }
+
+    const allUpdates = {};
+    const newlyFetchedToCache = [];
     
     const promises = batches.map(async (batch) => {
       const batchIds = batch.map(f => f.id);
@@ -1318,19 +1370,52 @@ Dyno Dashboard Auto-Mail`
           .in('id', batchIds);
           
         if (!error && data) {
-          const updates = {};
           data.forEach(item => {
             const file = batch.find(f => f.id === item.id);
             if (!file || !item.data || isExcludedDailySyncFile(file.name)) return;
             
             const isRet = (file.name || '').startsWith('[RETURN]');
             const isInv = (file.name || '').startsWith('[INVENTORY]');
+            const isCanc = (file.name || '').startsWith('[CANCELLATION]');
             const parsedRows = item.data.map(row => {
               if (isInv) {
                 return {
                   item_color: row.item_color || 'Unknown',
                   total_inventory: parseFloat(row.total_inventory || row.totalinventory || 0) || 0,
                   is_inventory: true
+                };
+              }
+              if (isCanc || row.is_cancellation) {
+                let dateObj = null;
+                if (row.parsedDate) {
+                  dateObj = new Date(row.parsedDate);
+                }
+                const sku = row.item_sku || row.itemSku || row.barcode || '';
+                const itemColor = row.item_color || row.itemcolor || row.itemName || 'Unknown';
+                const units = parseFloat(row.units || row.cancelledQuantity || row.quantity || 1) || 1;
+                const price = parseFloat(row.price || row.new_sp || row.priceVal || row.sellingPrice || row.totalPrice || 0) || 0;
+                return {
+                  order_code: row.order_code || row.orderCode || row.displayOrderCode || '',
+                  order_item_code: row.order_item_code || row.orderItemCode || row.code || '',
+                  parsedDate: dateObj,
+                  cancellation_date: row.cancellation_date || row.parsedDate,
+                  monthName: row.monthName || row.month || 'Unknown',
+                  formattedDate: row.formattedDate || 'Unknown',
+                  month: row.month || row.monthName || 'Unknown',
+                  fy: String(row.fy || row.year || '2026'),
+                  year: String(row.year || row.fy || '2026'),
+                  channel_name: normalizeChannelName(row.channel_name || row.channel || row.raw_channel),
+                  raw_channel: row.raw_channel || row.channel_name || '',
+                  item_color: itemColor,
+                  item_sku: sku,
+                  units: units,
+                  price: price,
+                  new_sp: price,
+                  priceVal: price,
+                  status: 'CANCELLED',
+                  division: resolveDivision(row.division, sku, itemColor),
+                  categories: resolveCategory(row.categories || row.category, sku, itemColor),
+                  is_cancellation: true
                 };
               }
               if (isRet || row.is_return) {
@@ -1348,7 +1433,7 @@ Dyno Dashboard Auto-Mail`
                   item_color: row.item_color || 'Unknown',
                   return_qty: parseFloat(row.return_qty) || 0,
                     division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color || row.itemcolor),
-                    categories: row.categories || 'Unknown',
+                    categories: resolveCategory(row.categories || row.category, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                     total: parseFloat(row.total || row.price || 0) || 0,
                     return_type: row.return_type || row.returntype || '',
                     price: parseFloat(row.price || row.total || row.unit_price || 0) || 0,
@@ -1439,16 +1524,21 @@ Dyno Dashboard Auto-Mail`
                 priceVal: parsedPriceVal,
                 division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                 channel_name: normalizeChannelName(row.channel_name || row.channelname || row.channel),
-                categories: row.categories || row.category || 'Unknown',
+                categories: resolveCategory(row.categories || row.category, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                 item_color: row.item_color || row.itemcolor || row.barcode || 'Unknown',
                 item_type_size: row.item_type_size || row.itemtypesize || row.size || 'Unknown'
               };
             });
             
-            updates[item.id] = parsedRows;
+            allUpdates[item.id] = parsedRows;
+            newlyFetchedToCache.push({
+              id: item.id,
+              name: file.name,
+              uploadDate: file.uploadDate,
+              upload_date: file.uploadDate ? file.uploadDate.toISOString() : (file.upload_date || ''),
+              data: parsedRows
+            });
           });
-          
-          setUploadedFiles(prev => prev.map(f => updates[f.id] ? { ...f, data: updates[f.id] } : f));
         } else if (error) {
           console.error(`Error fetching batch:`, error);
         }
@@ -1456,12 +1546,22 @@ Dyno Dashboard Auto-Mail`
         console.error(`Caught error fetching batch:`, err);
       } finally {
         completedCount += batch.length;
-        setProgress(prev => ({ ...prev, current: completedCount }));
+        if (typeof setProgress === 'function') {
+          setProgress(prev => ({ ...prev, current: completedCount }));
+        }
       }
     });
     
     await Promise.all(promises);
-    setProgress({ active: false, current: 0, total: 0 });
+
+    if (Object.keys(allUpdates).length > 0) {
+      setUploadedFiles(prev => prev.map(f => allUpdates[f.id] ? { ...f, data: allUpdates[f.id] } : f));
+      saveFilesToCache(newlyFetchedToCache).catch(() => {});
+    }
+
+    if (typeof setProgress === 'function') {
+      setProgress({ active: false, current: 0, total: 0 });
+    }
   };
 
   const startBackgroundDownload = async (files) => {
@@ -1828,7 +1928,8 @@ Dyno Dashboard Auto-Mail`
         !isExcludedDailySyncFile(file.name) &&
         !(file.name || '').startsWith('[RETURN]') && 
         !(file.name || '').startsWith('[INVENTORY]') &&
-        !(file.name || '').startsWith('[LAUNCH_DATES]')
+        !(file.name || '').startsWith('[LAUNCH_DATES]') &&
+        !(file.name || '').startsWith('[CANCELLATION]')
       )
       .flatMap(file => file.data);
   }, [uploadedFiles]);
@@ -1837,6 +1938,12 @@ Dyno Dashboard Auto-Mail`
     return uploadedFiles
       .filter(file => (file.name || '').startsWith('[RETURN]'))
       .flatMap(file => file.data);
+  }, [uploadedFiles]);
+
+  const cancellationData = useMemo(() => {
+    return uploadedFiles
+      .filter(file => (file.name || '').startsWith('[CANCELLATION]'))
+      .flatMap(file => file.data || []);
   }, [uploadedFiles]);
 
   const latestInventoryData = useMemo(() => {
@@ -1904,6 +2011,7 @@ Dyno Dashboard Auto-Mail`
   }, [uploadedFiles]);
 
   const inventoryDrrData = useMemo(() => {
+    if (activePage !== 'inventory') return [];
     const today = new Date();
     const rangeStart = new Date(today);
     rangeStart.setDate(today.getDate() - selectedDrrRange);
@@ -1997,7 +2105,7 @@ Dyno Dashboard Auto-Mail`
     });
 
     return list;
-  }, [data, skuLiveDatesMap, selectedDrrRange, latestInventoryData]);
+  }, [activePage, data, skuLiveDatesMap, selectedDrrRange, latestInventoryData]);
 
   const [inventorySortField, setInventorySortField] = useState('drr');
   const [inventorySortOrder, setInventorySortOrder] = useState('desc');
@@ -2265,7 +2373,7 @@ Dyno Dashboard Auto-Mail`
           new_sp: normalizedRow.new_sp ?? normalizedRow.newsp ?? null,
           division: normalizedRow.division || 'Unknown',
           channel_name: normalizeChannelName(normalizedRow.channel_name || normalizedRow.channelname || normalizedRow.channel),
-          categories: normalizedRow.categories || normalizedRow.category || 'Unknown',
+          categories: resolveCategory(normalizedRow.categories || normalizedRow.category, normalizedRow.item_color || normalizedRow.barcode, normalizedRow.item_color || normalizedRow.itemcolor),
           item_color: normalizedRow.item_color || normalizedRow.itemcolor || normalizedRow.barcode || 'Unknown',
           item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown'
         };
@@ -2514,8 +2622,8 @@ Dyno Dashboard Auto-Mail`
       // Filter file records to delete
       const filesToDelete = dbFiles.filter(f => {
         const name = f.name || '';
-        // Skip return and inventory files
-        if (name.startsWith('[RETURN]') || name.startsWith('[INVENTORY]')) return false;
+        // Skip return, inventory, cancellation, and launch dates files
+        if (name.startsWith('[RETURN]') || name.startsWith('[INVENTORY]') || name.startsWith('[CANCELLATION]') || name.startsWith('[LAUNCH_DATES]')) return false;
 
         const lowerName = name.toLowerCase();
         const matchesMonth = lowerName.includes(targetMonthLower) || (targetAbbr && lowerName.includes(targetAbbr));
@@ -3028,37 +3136,37 @@ Dyno Dashboard Auto-Mail`
     const divisions = new Set();
     const channels = new Set();
     const categories = new Set();
+    const dateMap = new Map();
+
+    const hasSelectedMonth = selectedMonth.length > 0 && !selectedMonth.includes('All') && !selectedMonth.includes('All Months');
+    const selMonthSet = hasSelectedMonth ? new Set(selectedMonth) : null;
 
     data.forEach(row => {
       // Dynamic cascading based on Financial Year
       const rowFY = row.fy || 'FY26-27';
       if (selectedFY !== 'All' && rowFY !== selectedFY) return;
 
-      months.add(row.monthName || 'Unknown');
+      const m = row.monthName || 'Unknown';
+      months.add(m);
       
       // Cascading logic: Only add dates that match the selected months
-      if (selectedMonth.length === 0 || selectedMonth.includes(row.monthName)) {
-        dates.add(row.formattedDate || 'Unknown');
+      if (!selMonthSet || selMonthSet.has(m)) {
+        const d = row.formattedDate || 'Unknown';
+        dates.add(d);
+        if (d !== 'Unknown' && !dateMap.has(d)) {
+          let t = 0;
+          if (row.parsedDate) {
+            t = (row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate)).getTime();
+          }
+          if (!isNaN(t) && t > 0) {
+            dateMap.set(d, t);
+          }
+        }
       }
 
       divisions.add(row.division || 'Unknown');
-      { const _ch = normalizeChannelName(row.channel_name || row.channelname || row.channel); if (_ch) channels.add(_ch); };
+      if (row.channel_name) channels.add(row.channel_name);
       categories.add(row.categories || row.category || 'Unknown');
-    });
-
-    const monthOrder = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    
-    const dateMap = new Map();
-    data.forEach(row => {
-      if (row.formattedDate && row.formattedDate !== 'Unknown') {
-        let t = 0;
-        if (row.parsedDate) {
-          t = (row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate)).getTime();
-        }
-        if (!dateMap.has(row.formattedDate) && !isNaN(t) && t > 0) {
-          dateMap.set(row.formattedDate, t);
-        }
-      }
     });
 
     const sortedDates = Array.from(dates).sort((a,b) => {
@@ -3087,33 +3195,45 @@ Dyno Dashboard Auto-Mail`
       [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
     }
     const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
+    const hasMonthFilter = selectedMonth.length > 0 && !selectedMonth.includes('All') && !selectedMonth.includes('All Months');
+    const selMonthsSet = hasMonthFilter ? new Set(selectedMonth) : null;
+    const hasChannelFilter = selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels');
+    const selChannelsSet = hasChannelFilter ? new Set(selectedChannels) : null;
+    const hasCategoryFilter = selectedCategories.length > 0;
+    const selCategoriesSet = hasCategoryFilter ? new Set(selectedCategories) : null;
+    const hasGenderFilter = selectedGenders.length > 0;
+    const selGendersSet = hasGenderFilter ? new Set(selectedGenders) : null;
 
     return data.filter(row => {
-      const month = row.monthName || 'Unknown';
-      const date = row.formattedDate || 'Unknown';
-      const division = row.division || 'Unknown';
-      const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
-      const category = row.categories || row.category || 'Unknown';
-      const sku = row.item_color || row.itemcolor || row.barcode || '';
       const fy = row.fy || 'FY26-27';
-
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
-      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
-      if (selectedChannels.length > 0 && !selectedChannels.includes(channel)) return false;
-      if (selectedCategories.length > 0 && !selectedCategories.includes(category)) return false;
-      
-      const gender = getGenderFromItemColor(sku);
-      if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
 
-      // Custom date-range filtering takes precedence over month/date dropdowns
+      const month = row.monthName || 'Unknown';
+      if (hasMonthFilter && !selMonthsSet.has(month)) return false;
+
       if (hasCustomRange) {
         const rowDateStr = getRowDateIso(row);
         if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return false;
         if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return false;
         if ((effectiveStart || effectiveEnd) && !rowDateStr) return false;
       } else {
-        if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
+        const date = row.formattedDate || 'Unknown';
         if (selectedDate !== 'All' && date !== selectedDate) return false;
+      }
+
+      const division = row.division || 'Unknown';
+      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
+
+      const channel = row.channel_name || 'OTHER';
+      if (hasChannelFilter && !selChannelsSet.has(channel)) return false;
+
+      const category = row.categories || row.category || 'Unknown';
+      if (hasCategoryFilter && !selCategoriesSet.has(category)) return false;
+
+      if (hasGenderFilter) {
+        const sku = row.item_color || row.itemcolor || row.barcode || '';
+        const gender = getGenderFromItemColor(sku);
+        if (!selGendersSet.has(gender)) return false;
       }
 
       return true;
@@ -3127,42 +3247,82 @@ Dyno Dashboard Auto-Mail`
       [effectiveStart, effectiveEnd] = [effectiveEnd, effectiveStart];
     }
     const hasCustomRange = Boolean(effectiveStart || effectiveEnd);
+    const hasMonthFilter = selectedMonth.length > 0 && !selectedMonth.includes('All') && !selectedMonth.includes('All Months');
+    const selMonthsSet = hasMonthFilter ? new Set(selectedMonth) : null;
+    const hasChannelFilter = selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels');
+    const selChannelsSet = hasChannelFilter ? new Set(selectedChannels) : null;
+    const hasCategoryFilter = selectedCategories.length > 0;
+    const selCategoriesSet = hasCategoryFilter ? new Set(selectedCategories) : null;
+    const hasGenderFilter = selectedGenders.length > 0;
+    const selGendersSet = hasGenderFilter ? new Set(selectedGenders) : null;
 
     return returnData.filter(row => {
-      const month = row.monthName || 'Unknown';
-      const date = row.formattedDate || 'Unknown';
-      const channel = normalizeChannelName(row.channel_name) || 'OTHER';
-      const sku = row.item_color || row.itemcolor || row.barcode || '';
-      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
-      const category = row.categories || row.category || 'Unknown';
       const fy = row.fy || '2026';
-
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
-      if (selectedChannels.length > 0 && !selectedChannels.includes(channel)) return false;
-      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
-      if (selectedCategories.length > 0 && !selectedCategories.includes(category)) return false;
-      
-      const gender = getGenderFromItemColor(sku);
-      if (selectedGenders.length > 0 && !selectedGenders.includes(gender)) return false;
 
-      // Custom date-range filtering takes precedence over month/date dropdowns
+      const month = row.monthName || 'Unknown';
+      if (hasMonthFilter && !selMonthsSet.has(month)) return false;
+
       if (hasCustomRange) {
         const rowDateStr = getRowDateIso(row);
         if (effectiveStart && rowDateStr && rowDateStr < effectiveStart) return false;
         if (effectiveEnd && rowDateStr && rowDateStr > effectiveEnd) return false;
         if ((effectiveStart || effectiveEnd) && !rowDateStr) return false;
       } else {
-        if (selectedMonth.length > 0 && !selectedMonth.includes(month)) return false;
+        const date = row.formattedDate || 'Unknown';
         if (selectedDate !== 'All' && date !== selectedDate) return false;
       }
+
+      const division = row.division || 'Unknown';
+      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
+
+      const channel = row.channel_name || 'OTHER';
+      if (hasChannelFilter && !selChannelsSet.has(channel)) return false;
+
+      const category = row.categories || row.category || 'Unknown';
+      if (hasCategoryFilter && !selCategoriesSet.has(category)) return false;
       
+      if (hasGenderFilter) {
+        const sku = row.item_color || row.itemcolor || row.barcode || '';
+        const gender = getGenderFromItemColor(sku);
+        if (!selGendersSet.has(gender)) return false;
+      }
+
       return true;
     });
   }, [returnData, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
 
+  const filteredCancellationData = useMemo(() => {
+    const seenItems = new Set();
+
+    return cancellationData.filter(row => {
+      const itemCode = row.order_item_code || row.orderItemCode || row.code;
+      if (itemCode) {
+        const k = `${row.fy || row.year || ''}_${row.monthName || row.month || ''}_${itemCode}`;
+        if (seenItems.has(k)) return false;
+        seenItems.add(k);
+      }
+
+      const month = row.monthName || row.month || 'Unknown';
+      const channel = normalizeChannelName(row.channel_name || row.channel || row.raw_channel) || 'OTHER';
+      const fy = String(row.fy || row.year || '2026');
+
+      if (selectedFY !== 'All' && fy !== selectedFY) return false;
+      if (selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels') && !selectedChannels.includes(channel)) return false;
+
+      const selMonthsLower = (Array.isArray(selectedMonth) ? selectedMonth : [selectedMonth]).filter(Boolean).map(m => String(m).toLowerCase());
+      if (selMonthsLower.length > 0 && !selMonthsLower.includes('all') && !selMonthsLower.includes('all months') && !selMonthsLower.includes(String(month).toLowerCase())) {
+        return false;
+      }
+
+      return true;
+    });
+  }, [cancellationData, selectedMonth, selectedChannels, selectedFY]);
+
   const prevFilteredData = useMemo(() => {
+    if (activePage !== 'previous_years') return [];
     const fy25Data = uploadedFiles
-      .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]'))
+      .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]') && !file.name.startsWith('[CANCELLATION]'))
       .flatMap(file => file.data)
       .filter(row => row.fy === '2025');
 
@@ -3185,9 +3345,10 @@ Dyno Dashboard Auto-Mail`
       
       return true;
     });
-  }, [uploadedFiles, selectedMonthPrev, selectedDatePrev, selectedDivisionPrev, selectedChannelsPrev, selectedCategoriesPrev, selectedGendersPrev]);
+  }, [activePage, uploadedFiles, selectedMonthPrev, selectedDatePrev, selectedDivisionPrev, selectedChannelsPrev, selectedCategoriesPrev, selectedGendersPrev]);
 
   const prevFilteredReturnData = useMemo(() => {
+    if (activePage !== 'previous_years') return [];
     const fy25Return = uploadedFiles
       .filter(file => file.name.startsWith('[RETURN]'))
       .flatMap(file => file.data)
@@ -3212,9 +3373,10 @@ Dyno Dashboard Auto-Mail`
       
       return true;
     });
-  }, [uploadedFiles, selectedMonthPrev, selectedDatePrev, selectedChannelsPrev, selectedDivisionPrev, selectedCategoriesPrev, selectedGendersPrev]);
+  }, [activePage, uploadedFiles, selectedMonthPrev, selectedDatePrev, selectedChannelsPrev, selectedDivisionPrev, selectedCategoriesPrev, selectedGendersPrev]);
 
   const prevFilterOptions = useMemo(() => {
+    if (activePage !== 'previous_years') return { months: [], dates: [], divisions: [], channels: [], categories: [] };
     const fy25Data = uploadedFiles
       .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]'))
       .flatMap(file => file.data)
@@ -3268,9 +3430,10 @@ Dyno Dashboard Auto-Mail`
       channels: Array.from(channels).sort(),
       categories: Array.from(categories).sort()
     };
-  }, [uploadedFiles, selectedMonthPrev]);
+  }, [activePage, uploadedFiles, selectedMonthPrev]);
 
   const prevMetrics = useMemo(() => {
+    if (activePage !== 'previous_years') return { totalSales: 0, totalUnits: 0, uniqueChannels: 0, uniqueCategories: 0, totalReturns: 0, overallReturnPct: 0 };
     if (!prevFilteredData.length) return { totalSales: 0, totalUnits: 0, uniqueChannels: 0, uniqueCategories: 0, totalReturns: 0, overallReturnPct: 0 };
 
     let totalSales = 0;
@@ -3299,9 +3462,10 @@ Dyno Dashboard Auto-Mail`
       totalReturns,
       overallReturnPct
     };
-  }, [prevFilteredData, prevFilteredReturnData]);
+  }, [activePage, prevFilteredData, prevFilteredReturnData]);
 
   const prevChartsData = useMemo(() => {
+    if (activePage !== 'previous_years') return null;
     if (!prevFilteredData.length) return null;
 
     const salesByDate = {};
@@ -3356,9 +3520,10 @@ Dyno Dashboard Auto-Mail`
       divisionData: formatChart(salesByDivision).filter(entry => entry.value > 0),
       categoryData: formatChart(salesByCategory).slice(0, 5)
     };
-  }, [prevFilteredData, insightType]);
+  }, [activePage, prevFilteredData, insightType]);
 
   const basePrevSkuAnalysis = useMemo(() => {
+    if (activePage !== 'previous_years') return [];
     if (!prevFilteredData.length) return [];
     
     const returnMap = {};
@@ -3423,9 +3588,10 @@ Dyno Dashboard Auto-Mail`
       ...item,
       tier: tierMap[item.sku] || 'red'
     }));
-  }, [prevFilteredData, prevFilteredReturnData, latestInventoryData]);
+  }, [activePage, prevFilteredData, prevFilteredReturnData, latestInventoryData]);
 
   const prevSkuAnalysisData = useMemo(() => {
+    if (activePage !== 'previous_years') return [];
     let result = basePrevSkuAnalysis;
     if (!result.length) return [];
 
@@ -3463,7 +3629,7 @@ Dyno Dashboard Auto-Mail`
         return skuSortDirectionPrev === 'desc' ? b.units - a.units : a.units - b.units;
       }
     });
-  }, [basePrevSkuAnalysis, skuSortFieldPrev, skuSortDirectionPrev, skuSearchQueryPrev, prevSkuTierFilter, skuMinUnitsFilterPrev, skuMinReturnPctFilterPrev, skuInventoryStockFilterPrev]);
+  }, [activePage, basePrevSkuAnalysis, skuSortFieldPrev, skuSortDirectionPrev, skuSearchQueryPrev, prevSkuTierFilter, skuMinUnitsFilterPrev, skuMinReturnPctFilterPrev, skuInventoryStockFilterPrev]);
 
   useEffect(() => {
     setPrevTopSellingPage(1);
@@ -3471,9 +3637,10 @@ Dyno Dashboard Auto-Mail`
 
   const totalPrevTopSellingPages = Math.ceil(prevSkuAnalysisData.length / 50) || 1;
   const paginatedPrevSkuAnalysisData = useMemo(() => {
+    if (activePage !== 'previous_years') return [];
     const startIdx = (prevTopSellingPage - 1) * 50;
     return prevSkuAnalysisData.slice(startIdx, startIdx + 50);
-  }, [prevSkuAnalysisData, prevTopSellingPage]);
+  }, [activePage, prevSkuAnalysisData, prevTopSellingPage]);
 
   const metrics = useMemo(() => {
     if (!filteredData.length) return { totalSales: 0, totalUnits: 0, uniqueChannels: 0, uniqueCategories: 0, totalReturns: 0, overallReturnPct: 0 };
@@ -3507,6 +3674,7 @@ Dyno Dashboard Auto-Mail`
   }, [filteredData, filteredReturnData]);
 
   const chartsData = useMemo(() => {
+    if (activePage !== 'dashboard' && activePage !== 'trends') return null;
     if (!filteredData.length) return null;
 
     const salesByDate = {};
@@ -3519,9 +3687,9 @@ Dyno Dashboard Auto-Mail`
       const val = row.priceVal;
 
       const dateKey = row.formattedDate || 'Unknown';
-      const channel = normalizeChannelName(row.channel_name || row.channelname || row.channel) || 'OTHER';
+      const channel = row.channel_name || normalizeChannelName(row.channelname || row.channel) || 'OTHER';
       const sku = row.item_color || row.itemcolor || row.barcode || '';
-      const division = resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
+      const division = row.division || resolveDivision(row.division, row.itemSku || row.barcode || sku, sku);
       const category = row.categories || row.category || 'Unknown';
 
       if (!salesByDate[dateKey]) salesByDate[dateKey] = { sales: 0, units: 0, parsedDate: row.parsedDate };
@@ -3574,9 +3742,10 @@ Dyno Dashboard Auto-Mail`
         }))
         .filter(entry => entry.value > 0)
     };
-  }, [filteredData, insightType]);
+  }, [activePage, filteredData, insightType]);
 
   const baseSkuAnalysis = useMemo(() => {
+    if (activePage !== 'dashboard') return [];
     if (!filteredData.length) return [];
     
     const returnMap = {};
@@ -3641,9 +3810,10 @@ Dyno Dashboard Auto-Mail`
       ...item,
       tier: tierMap[item.sku] || 'red'
     }));
-  }, [filteredData, filteredReturnData, latestInventoryData]);
+  }, [activePage, filteredData, filteredReturnData, latestInventoryData]);
 
   const skuAnalysisData = useMemo(() => {
+    if (activePage !== 'dashboard') return [];
     let result = baseSkuAnalysis;
     if (!result.length) return [];
 
@@ -3681,7 +3851,7 @@ Dyno Dashboard Auto-Mail`
         return skuSortDirection === 'desc' ? b.units - a.units : a.units - b.units;
       }
     });
-  }, [baseSkuAnalysis, skuSortField, skuSortDirection, skuSearchQuery, skuTierFilter, skuMinUnitsFilter, skuMinReturnPctFilter, skuInventoryStockFilter]);
+  }, [activePage, baseSkuAnalysis, skuSortField, skuSortDirection, skuSearchQuery, skuTierFilter, skuMinUnitsFilter, skuMinReturnPctFilter, skuInventoryStockFilter]);
 
   useEffect(() => {
     setTopSellingPage(1);
@@ -3696,11 +3866,13 @@ Dyno Dashboard Auto-Mail`
 
   const totalTopSellingPages = Math.ceil(skuAnalysisData.length / 50) || 1;
   const paginatedSkuAnalysisData = useMemo(() => {
+    if (activePage !== 'dashboard') return [];
     const startIdx = (topSellingPage - 1) * 50;
     return skuAnalysisData.slice(startIdx, startIdx + 50);
-  }, [skuAnalysisData, topSellingPage]);
+  }, [activePage, skuAnalysisData, topSellingPage]);
 
   const topInsights = useMemo(() => {
+    if (activePage !== 'insights') return null;
     if (!filteredData.length) return null;
 
     const categoryMap = {};
@@ -3737,9 +3909,10 @@ Dyno Dashboard Auto-Mail`
       topSkusByRevenue,
       topSkusByASP
     };
-  }, [filteredData]);
+  }, [activePage, filteredData]);
 
   const momData = useMemo(() => {
+    if (activePage !== 'trends') return null;
     if (!data.length) return null;
     
     const monthlyStats = {};
@@ -3820,9 +3993,10 @@ Dyno Dashboard Auto-Mail`
       asp: { current: currAsp, prev: prevAsp, growth: aspGrowth },
       channelGrowth
     };
-  }, [data, selectedMonth]);
+  }, [activePage, data, selectedMonth]);
 
   const productList = useMemo(() => {
+    if (activePage !== 'product_level') return [];
     if (!data.length) return [];
     let effectiveStart = startDate;
     let effectiveEnd = endDate;
@@ -3855,9 +4029,10 @@ Dyno Dashboard Auto-Mail`
       if (p) products.add(p);
     });
     return Array.from(products).sort();
-  }, [data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
+  }, [activePage, data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const productSizeData = useMemo(() => {
+    if (activePage !== 'product_level') return null;
     if (!selectedProduct || !data.length) return null;
     let effectiveStart = startDate;
     let effectiveEnd = endDate;
@@ -3904,9 +4079,10 @@ Dyno Dashboard Auto-Mail`
       totalUnits,
       topSize
     };
-  }, [selectedProduct, data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
+  }, [activePage, selectedProduct, data, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const productChannelReturnData = useMemo(() => {
+    if (activePage !== 'product_level') return null;
     if (!selectedProductReturn || !data.length) return null;
     let effectiveStart = startDate;
     let effectiveEnd = endDate;
@@ -3973,9 +4149,10 @@ Dyno Dashboard Auto-Mail`
       totalReturns,
       overallReturnPct
     };
-  }, [selectedProductReturn, data, filteredReturnData, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
+  }, [activePage, selectedProductReturn, data, filteredReturnData, selectedMonth, selectedDate, selectedChannels, startDate, endDate]);
 
   const goalMetrics = useMemo(() => {
+    if (activePage !== 'goals') return null;
     if (!data.length) return null;
 
     let target = null;
@@ -4043,7 +4220,7 @@ Dyno Dashboard Auto-Mail`
         footwear: actualFootwear
       }
     };
-  }, [data, selectedMonth]);
+  }, [activePage, data, selectedMonth]);
 
 
   const formatCurrency = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
@@ -4826,6 +5003,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               <FinanceSection
                 salesData={filteredData}
                 returnData={filteredReturnData}
+                cancellationData={filteredCancellationData}
+                allCancellationData={cancellationData}
                 allSalesData={data}
                 selectedMonth={selectedMonth}
                 selectedFY={selectedFY}
@@ -4833,6 +5012,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 userRole={userRole}
                 getChannelColor={getChannelColor}
                 onReturnUpload={handleReturnUpload}
+                onCancellationUpload={fetchData}
               />
             </div>
           ) : activePage === 'raw_files' && userRole === 'admin' ? (

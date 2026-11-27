@@ -120,24 +120,50 @@ export const calculateFinanceMetrics = ({
   // 3. Process Cancellations (filter by selectedChannels if selected)
   let totalCancelledRevenue = 0;
   let totalCancelledUnits = 0;
+  const cancelledOrdersSet = new Set();
+  const categoryCancellationMap = {};
 
   (cancellationData || []).forEach(row => {
-    const rawCh = row.channel_name || row['Channel Name'] || row.channel_entry || row.channel || 'Unknown';
+    const rawCh = row.channel_name || row['Channel Name'] || row.channel_entry || row.channel || row.marketplace || row.platform || 'Unknown';
     const chName = normalizeChannelName(rawCh);
-    if (selectedChannels && selectedChannels.length > 0 && !selectedChannels.includes(chName)) {
+    const hasChannelFilter = selectedChannels && selectedChannels.length > 0 &&
+      !selectedChannels.includes('All') && !selectedChannels.includes('All Channels');
+    if (hasChannelFilter && !selectedChannels.includes(chName)) {
       return;
     }
 
-    const units = parseFloat(row.units ?? row.Units ?? row.qty ?? row.quantity ?? 0) || 0;
-    const price = parseFloat(row.price ?? row['New SP'] ?? row.new_sp ?? row.total_price ?? row.total ?? 0) || 0;
+    const units = parseFloat(row.units ?? row.Units ?? row.qty ?? row.quantity ?? row.cancelled_units ?? row.cancelled_qty ?? 0) || 0;
+    const price = parseFloat(row.price ?? row['New SP'] ?? row.new_sp ?? row.total_price ?? row.total ?? row.amount ?? row.value ?? 0) || 0;
+    const orderCode = row.order_code || row.orderCode || row.order_id || row['Order ID'] || row['Order Code'] || row['Order No'] || row.item_color;
 
     totalCancelledUnits += units;
     totalCancelledRevenue += price;
+    if (orderCode) {
+      cancelledOrdersSet.add(orderCode);
+    }
 
     const ch = ensureChannel(rawCh);
     ch.cancelledUnits += units;
     ch.cancelledRevenue += price;
+    if (!ch.cancelledOrdersSet) ch.cancelledOrdersSet = new Set();
+    if (orderCode) ch.cancelledOrdersSet.add(orderCode);
+    ch.cancelledOrders = ch.cancelledOrdersSet.size;
+
+    const cat = row.categories || row.category || 'Unknown';
+    if (!categoryCancellationMap[cat]) {
+      categoryCancellationMap[cat] = { category: cat, revenue: 0, units: 0, ordersSet: new Set() };
+    }
+    categoryCancellationMap[cat].revenue += price;
+    categoryCancellationMap[cat].units += units;
+    if (orderCode) categoryCancellationMap[cat].ordersSet.add(orderCode);
   });
+
+  const categoryCancellationBreakdown = Object.values(categoryCancellationMap).map(c => ({
+    category: c.category,
+    revenue: c.revenue,
+    units: c.units,
+    orders: c.ordersSet.size
+  })).sort((a, b) => b.units - a.units);
 
   // 4. Net Calculations
   const netRevenue = Math.max(0, grossRevenue - totalReturnRevenue - totalCancelledRevenue);
@@ -181,7 +207,9 @@ export const calculateFinanceMetrics = ({
     cancellations: {
       revenue: totalCancelledRevenue,
       units: totalCancelledUnits,
-      rate: cancellationRate
+      orders: cancelledOrdersSet.size,
+      rate: cancellationRate,
+      categoryBreakdown: categoryCancellationBreakdown
     },
     returns: {
       revenue: totalReturnRevenue,

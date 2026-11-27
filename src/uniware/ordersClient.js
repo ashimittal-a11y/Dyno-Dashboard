@@ -5,7 +5,7 @@ const getBaseUrl = () => typeof window !== 'undefined' ? '/api/uniware' : 'https
 /**
  * Search Sale Orders in Uniware within a specified time window with automatic pagination and retry
  */
-export async function searchSaleOrders({ fromDate, toDate, dateType = 'CREATED' }) {
+export async function searchSaleOrders({ fromDate, toDate, dateType = 'CREATED', status = null }) {
   let token = await getAccessToken();
   const url = `${getBaseUrl()}/services/rest/v1/oms/saleOrder/search`;
 
@@ -15,7 +15,7 @@ export async function searchSaleOrders({ fromDate, toDate, dateType = 'CREATED' 
   let hasMore = true;
 
   while (hasMore) {
-    const body = JSON.stringify({
+    const payload = {
       fromDate,
       toDate,
       dateType,
@@ -23,7 +23,11 @@ export async function searchSaleOrders({ fromDate, toDate, dateType = 'CREATED' 
         displayStart,
         displayLength
       }
-    });
+    };
+    if (status) {
+      payload.status = status;
+    }
+    const body = JSON.stringify(payload);
 
     let success = false;
     let attempts = 0;
@@ -178,3 +182,68 @@ export async function fetchSaleOrdersWithConcurrency(orderCodes, concurrency = 6
     failures
   };
 }
+
+/**
+ * Search all Cancelled Sale Orders in Uniware within a specified time window with automatic pagination
+ */
+export async function searchCancelledOrders({ fromDate, toDate, dateType = 'UPDATED' }) {
+  return await searchSaleOrders({ fromDate, toDate, dateType, status: 'CANCELLED' });
+}
+
+/**
+ * Search Returns in Uniware (CIR or RTO)
+ */
+export async function searchReturnOrders({ returnType = 'CIR', createdFrom, createdTo }) {
+  const token = await getAccessToken();
+  const url = `${getBaseUrl()}/services/rest/v1/oms/return/search`;
+  const payload = {
+    returnType,
+    createdFrom,
+    createdTo
+  };
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Authorization': `Bearer ${token}`,
+      'Facility': '9'
+    },
+    body: JSON.stringify(payload)
+  });
+
+  if (!response.ok) {
+    throw new Error(`Return search failed: HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  return data.returnOrders || [];
+}
+
+/**
+ * Get return details for a CIR or RTO order
+ */
+export async function getReturnDetail(code, returnType = 'CIR') {
+  const token = await getAccessToken();
+  const url = `${getBaseUrl()}/services/rest/v1/oms/return/get`;
+  const payload = returnType === 'CIR' ? { reversePickupCode: code } : { shipmentCode: code };
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Authorization': `Bearer ${token}`,
+      'Facility': '9'
+    },
+    body: JSON.stringify(payload)
+  });
+
+  if (!response.ok) {
+    throw new Error(`Return get failed: HTTP ${response.status}`);
+  }
+
+  return await response.json();
+}
+

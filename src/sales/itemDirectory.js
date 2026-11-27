@@ -66,7 +66,12 @@ export function normalizeCategory(rawCategory, rawSubCategory, code) {
     }
   }
 
-  // 4. Do not allow division names as categories
+  // 4. Shirt transformation (SHIRT H/S, SHIRT F/S, SHIRT S/S -> SHIRT)
+  if (cat === 'SHIRT H/S' || cat === 'SHIRT F/S' || cat === 'SHIRT S/S' || (cat.includes('SHIRT') && !cat.includes('T-SHIRT') && !cat.includes('POLO') && !cat.includes('SWEATSHIRT'))) {
+    cat = 'SHIRT';
+  }
+
+  // 5. Do not allow division names as categories
   if (cat === 'APPAREL' || cat === 'FOOTWEAR' || cat === 'ACCESSORIES') {
     return 'Unknown';
   }
@@ -138,7 +143,7 @@ export function deduceCategoryAndDivisionFromCode(code) {
     } else if (clean.includes('TS')) {
       categories = 'T-SHIRT';
       division = 'APPAREL';
-    } else if (clean.includes('SH')) {
+    } else if (clean.includes('SR') || clean.includes('SH')) {
       categories = 'SHIRT';
       division = 'APPAREL';
     } else if (clean.includes('SW')) {

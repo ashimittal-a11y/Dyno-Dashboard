@@ -141,3 +141,79 @@ export async function transformRealtimeOrders(orders = [], existingMyntraRows = 
 
   return allRows;
 }
+
+/**
+ * Transform a single Cancelled Sale Order Item into a Dyno Normalized Cancellation Row
+ */
+export function transformCancelledOrderItem(order, item) {
+  let itemColor = 'Unknown';
+  if (item.itemName && item.color) {
+    itemColor = `${String(item.itemName).trim()}-${String(item.color).trim()}`;
+  } else if (item.itemName) {
+    itemColor = String(item.itemName).trim();
+  } else if (item.itemSku) {
+    itemColor = String(item.itemSku).trim();
+  }
+
+  const rawPrice = item.sellingPrice ?? item.totalPrice ?? 0;
+  const parsedPrice = typeof rawPrice === 'number' ? rawPrice : parseFloat(String(rawPrice)) || 0;
+
+  const rawUnits = item.cancelledQuantity ?? item.quantity ?? 1;
+  const parsedUnits = typeof rawUnits === 'number' ? rawUnits : parseFloat(String(rawUnits)) || 1;
+
+  const channelName = normalizeChannelName(order.channel);
+
+  // Use actual cancellation timestamp if available, else updated or created
+  const cancellationTs = item.cancellationDate || item.updated || order.updated || order.created;
+  const dateFields = transformDate(cancellationTs);
+
+  const enrichment = lookupItem(item.itemSku, itemColor);
+
+  return {
+    order_code: order.displayOrderCode || order.code,
+    order_item_code: String(item.code),
+    orderCode: order.displayOrderCode || order.code,
+    orderItemCode: String(item.code),
+    channel_name: channelName,
+    raw_channel: order.channel,
+    item_color: itemColor,
+    item_sku: String(item.itemSku || ''),
+    itemSku: String(item.itemSku || ''),
+    units: parsedUnits,
+    price: parsedPrice,
+    new_sp: parsedPrice,
+    priceVal: parsedPrice,
+    status: 'CANCELLED',
+    cancellation_date: dateFields.parsedDate,
+    parsedDate: dateFields.parsedDate,
+    formattedDate: dateFields.formattedDate,
+    monthName: dateFields.monthName,
+    month: dateFields.monthName,
+    year: dateFields.fy,
+    fy: dateFields.fy,
+    categories: enrichment.categories,
+    division: enrichment.division,
+    is_cancellation: true
+  };
+}
+
+/**
+ * Transform multiple cancelled sale orders into normalized cancellation rows with deduplication
+ */
+export function transformCancelledOrders(orders = []) {
+  if (!orders || orders.length === 0) return [];
+  const rows = [];
+  const seenItemCodes = new Set();
+
+  for (const order of orders) {
+    for (const item of order.saleOrderItems || []) {
+      const code = String(item.code);
+      if (!code || seenItemCodes.has(code)) continue;
+      if (item.statusCode !== 'CANCELLED' && order.status !== 'CANCELLED') continue;
+
+      seenItemCodes.add(code);
+      rows.push(transformCancelledOrderItem(order, item));
+    }
+  }
+  return rows;
+}
