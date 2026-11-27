@@ -112,6 +112,19 @@ export const FinanceSection = ({
 
   // Load cancellations when primary month or year changes or when prop updates
   useEffect(() => {
+    const isNov2026 = (primaryMonth.toLowerCase() === 'november' || (Array.isArray(selectedMonth) && selectedMonth.length === 1 && String(selectedMonth[0]).toLowerCase() === 'november')) && selectedFY === '2026';
+
+    if (isNov2026) {
+      // November 2026 strictly zero unless genuine manual upload exists
+      if (propCancellationData && propCancellationData.length > 0 && propCancellationData.some(r => r.is_manual_upload)) {
+        setCancellationsData(propCancellationData.filter(r => r.is_manual_upload));
+      } else {
+        const loaded = loadCancellations('November', '2026');
+        setCancellationsData(loaded && loaded.length > 0 ? loaded : []);
+      }
+      return;
+    }
+
     if (propCancellationData && propCancellationData.length > 0) {
       // Supabase has cancellation data loaded in the app; respect active filter
       setCancellationsData(propCancellationData);
@@ -120,7 +133,7 @@ export const FinanceSection = ({
       const loaded = loadCancellations(primaryMonth, selectedFY);
       setCancellationsData(loaded && loaded.length > 0 ? loaded : []);
     }
-  }, [primaryMonth, selectedFY, propCancellationData]);
+  }, [primaryMonth, selectedFY, selectedMonth, propCancellationData]);
 
   // Compute all financial metrics dynamically from the filtered datasets
   const metrics = useMemo(() => {
@@ -195,7 +208,12 @@ export const FinanceSection = ({
     setUploadStatus(null);
     try {
       const res = await parseCancellationFile(file, primaryMonth, selectedFY);
-      setCancellationsData(res.rows);
+      const rowsWithManualFlag = (res.rows || []).map(r => ({
+        ...r,
+        is_manual_upload: true
+      }));
+      res.rows = rowsWithManualFlag;
+      setCancellationsData(rowsWithManualFlag);
 
       // Persist to Supabase uploaded_files table in chunks of 1000 records
       let dbSaved = false;

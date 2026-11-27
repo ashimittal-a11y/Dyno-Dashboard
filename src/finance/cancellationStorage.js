@@ -34,6 +34,25 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       const seenItems = new Set();
 
       for (const m of ALL_MONTHS) {
+        // November 2026 cancellation is strictly zero unless genuine manual upload exists
+        if (m === 'november' && String(year || '2026') === '2026') {
+          const key = `${STORAGE_KEY_PREFIX}november_${year}`;
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed) && parsed.some(r => r.is_manual_upload)) {
+              parsed.filter(r => r.is_manual_upload).forEach(r => {
+                const k = r.order_item_code || r.order_code || `${r.item_color}_${r.channel_name}_${Math.random()}`;
+                if (!seenItems.has(k)) {
+                  seenItems.add(k);
+                  aggregated.push(r);
+                }
+              });
+            }
+          }
+          continue;
+        }
+
         const key = `${STORAGE_KEY_PREFIX}${m}_${year}`;
         const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
         if (saved) {
@@ -58,7 +77,19 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       return aggregated;
     }
 
-    // Specific single month requested
+    // Specific single month requested: November 2026 strictly zero unless genuine manual upload exists
+    if ((mClean === 'november' || mClean === 'nov') && String(year || '2026') === '2026') {
+      const key = `${STORAGE_KEY_PREFIX}november_${year}`;
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.some(r => r.is_manual_upload)) {
+          return parsed.filter(r => r.is_manual_upload);
+        }
+      }
+      return [];
+    }
+
     const key = `${STORAGE_KEY_PREFIX}${getMonthKey(month, year)}`;
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
     if (saved) {
@@ -316,7 +347,8 @@ export const normalizeCancellationRows = (rawRows, month = 'July', year = '2026'
       division: division,
       categories: category,
       status: 'CANCELLED',
-      is_cancellation: true
+      is_cancellation: true,
+      is_manual_upload: true
     };
   });
 };

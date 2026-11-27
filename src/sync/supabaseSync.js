@@ -1,6 +1,6 @@
 import { supabase } from '../supabaseClient.js';
-import { searchSaleOrders, searchCancelledOrders, fetchSaleOrdersWithConcurrency } from '../uniware/ordersClient.js';
-import { transformRealtimeOrders, transformCancelledOrders } from '../sales/realtimeTransform.js';
+import { searchSaleOrders, fetchSaleOrdersWithConcurrency } from '../uniware/ordersClient.js';
+import { transformRealtimeOrders } from '../sales/realtimeTransform.js';
 
 export function getTodayStartIST() {
   const now = new Date();
@@ -344,113 +344,16 @@ export async function reconcileYesterdayClientSide(options = {}) {
 }
 
 /**
- * Execute real-time Uniware cancellation ingestion and persist to Supabase
+ * Cancellation Data Policy:
+ * Cancellation data is sourced strictly and exclusively from manually uploaded Excel sheets.
+ * Uniware cancellation fetching and fallbacks are completely disabled.
  */
-export async function syncRealtimeCancellationsToSupabase(options = {}) {
-  const { monthName = null, year = '2026' } = options;
-
-  const now = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(now.getTime() + istOffsetMs);
-
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const targetMonth = monthName || months[istNow.getUTCMonth()];
-  const targetYear = year || String(istNow.getUTCFullYear());
-
-  // Window: from start of target month to present
-  const monthIdx = months.indexOf(targetMonth);
-  const startYear = parseInt(targetYear, 10) || istNow.getUTCFullYear();
-  const fromUtcMs = Date.UTC(startYear, monthIdx !== -1 ? monthIdx : istNow.getUTCMonth(), 1, 0, 0, 0) - istOffsetMs;
-  const fromDate = new Date(fromUtcMs).toISOString();
-  const toDate = new Date(now.getTime() - 60000).toISOString();
-
-  console.log(`[CancellationsSync] Fetching cancelled orders from ${fromDate} to ${toDate} (${targetMonth} ${targetYear})...`);
-
-  // 1. Search Uniware cancelled orders
-  const searchResult = await searchCancelledOrders({ fromDate, toDate, dateType: 'UPDATED' });
-  const orderCodes = searchResult.orderCodes || [];
-  console.log(`[CancellationsSync] Discovered ${orderCodes.length} cancelled order(s)`);
-
-  if (orderCodes.length === 0) {
-    return {
-      success: true,
-      ordersCount: 0,
-      rowsCount: 0,
-      rows: [],
-      timestamp: new Date()
-    };
-  }
-
-  // 2. Fetch details with concurrency
-  const fetchResult = await fetchSaleOrdersWithConcurrency(orderCodes, 8);
-  const orders = fetchResult.orders || [];
-
-  // 3. Transform and deduplicate cancelled items
-  const normalizedRows = transformCancelledOrders(orders);
-  console.log(`[CancellationsSync] Transformed into ${normalizedRows.length} cancellation row(s)`);
-
-  // 4. Persist to Supabase uploaded_files table under [CANCELLATION] <Month> <Year>
-  const fileNamePattern = `[CANCELLATION] ${targetMonth} ${targetYear}%`;
-  const { data: existingFiles } = await supabase
-    .from('uploaded_files')
-    .select('id, name, data')
-    .like('name', fileNamePattern);
-
-  const mergedMap = new Map();
-  if (existingFiles && existingFiles.length > 0) {
-    existingFiles.forEach(f => {
-      (f.data || []).forEach(r => {
-        const key = r.order_item_code || r.orderItemCode;
-        if (key) mergedMap.set(key, r);
-      });
-    });
-  }
-
-  // Merge new rows into map
-  normalizedRows.forEach(r => {
-    const key = r.order_item_code || r.orderItemCode;
-    if (key) mergedMap.set(key, r);
-  });
-
-  const finalRows = Array.from(mergedMap.values());
-  const partSize = 1000;
-  const numParts = Math.max(1, Math.ceil(finalRows.length / partSize));
-
-  for (let i = 0; i < numParts; i++) {
-    const partRows = finalRows.slice(i * partSize, (i + 1) * partSize);
-    const partName = numParts > 1
-      ? `[CANCELLATION] ${targetMonth} ${targetYear} (Part ${i + 1}/${numParts})`
-      : `[CANCELLATION] ${targetMonth} ${targetYear}`;
-
-    const existingPart = (existingFiles || []).find(f => f.name === partName);
-    if (existingPart) {
-      await supabase
-        .from('uploaded_files')
-        .update({
-          upload_date: new Date().toISOString(),
-          record_count: partRows.length,
-          data: partRows
-        })
-        .eq('id', existingPart.id);
-    } else {
-      await supabase
-        .from('uploaded_files')
-        .insert([{
-          name: partName,
-          upload_date: new Date().toISOString(),
-          record_count: partRows.length,
-          data: partRows
-        }]);
-    }
-  }
-
+export async function syncRealtimeCancellationsToSupabase() {
   return {
     success: true,
-    ordersCount: new Set(finalRows.map(r => r.order_code || r.orderCode)).size,
-    rowsCount: finalRows.length,
-    rows: finalRows,
-    targetMonth,
-    targetYear,
+    ordersCount: 0,
+    rowsCount: 0,
+    rows: [],
     timestamp: new Date()
   };
 }

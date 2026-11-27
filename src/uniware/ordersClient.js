@@ -184,10 +184,12 @@ export async function fetchSaleOrdersWithConcurrency(orderCodes, concurrency = 6
 }
 
 /**
- * Search all Cancelled Sale Orders in Uniware within a specified time window with automatic pagination
+ * Cancelled orders must NOT be fetched from Uniware per strict project policy.
+ * Cancellation data is exclusively sourced from manually uploaded Excel files.
  */
-export async function searchCancelledOrders({ fromDate, toDate, dateType = 'UPDATED' }) {
-  return await searchSaleOrders({ fromDate, toDate, dateType, status: 'CANCELLED' });
+export async function searchCancelledOrders() {
+  console.warn('[ordersClient] searchCancelledOrders called but Uniware cancellation queries are strictly disabled per project data policy.');
+  return { orderCodes: [], orders: [] };
 }
 
 /**

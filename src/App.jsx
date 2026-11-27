@@ -3296,16 +3296,21 @@ Dyno Dashboard Auto-Mail`
     const seenItems = new Set();
 
     return cancellationData.filter(row => {
-      const itemCode = row.order_item_code || row.orderItemCode || row.code;
-      if (itemCode) {
-        const k = `${row.fy || row.year || ''}_${row.monthName || row.month || ''}_${itemCode}`;
-        if (seenItems.has(k)) return false;
-        seenItems.add(k);
-      }
-
       const month = row.monthName || row.month || 'Unknown';
       const channel = normalizeChannelName(row.channel_name || row.channel || row.raw_channel) || 'OTHER';
       const fy = String(row.fy || row.year || '2026');
+
+      // For November 2026 ONLY, cancellations must be zero unless genuine manual upload exists
+      if (String(month).toLowerCase() === 'november' && fy === '2026' && !row.is_manual_upload) {
+        return false;
+      }
+
+      const itemCode = row.order_item_code || row.orderItemCode || row.code;
+      if (itemCode) {
+        const k = `${fy}_${month}_${itemCode}`;
+        if (seenItems.has(k)) return false;
+        seenItems.add(k);
+      }
 
       if (selectedFY !== 'All' && fy !== selectedFY) return false;
       if (selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels') && !selectedChannels.includes(channel)) return false;
