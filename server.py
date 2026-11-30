@@ -531,52 +531,25 @@ def send_po_email():
         traceback.print_exc()
         return jsonify({"error": f"Failed to send email: {str(e)}"}), 500
 
-import threading
-import time
-from sync_worker import execute_sync, audit_and_reconcile_yesterday, get_supabase_admin_token
-
-def start_background_sync_worker():
-    def loop():
-        # Initial sleep of 5 seconds to let server start up
-        time.sleep(5)
-        while True:
-            try:
-                print("[Railway Sync Worker] Running 5-minute background real-time sync...")
-                res = execute_sync()
-                print(f"[Railway Sync Worker] Finished: {res}")
-            except Exception as e:
-                print(f"[Railway Sync Worker] Exception: {e}")
-            time.sleep(300)
-
-    t = threading.Thread(target=loop, daemon=True)
-    t.start()
+# Real-time automated background worker disabled per user instruction.
+# Manual Excel uploads are the single source of truth.
 
 @app.route('/api/sync', methods=['GET', 'POST'])
 def trigger_realtime_sync_route():
-    try:
-        force_yesterday = request.args.get('force_yesterday', 'false').lower() == 'true'
-        res = execute_sync(force_reconcile_yesterday=force_yesterday)
-        return jsonify(res)
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    return jsonify({
+        'success': True,
+        'disabled': True,
+        'message': 'Realtime automated sync is permanently disabled per user instruction. Manual Excel uploads are used.'
+    })
 
 @app.route('/api/reconcile-yesterday', methods=['GET', 'POST'])
 def trigger_reconcile_yesterday_route():
-    try:
-        force = request.args.get('force', 'false').lower() == 'true'
-        threshold = int(request.args.get('threshold', 10))
-        admin_token = get_supabase_admin_token()
-        reconciled = audit_and_reconcile_yesterday(admin_token, threshold_diff=threshold, force=force)
-        return jsonify({
-            "success": True,
-            "reconciled": reconciled,
-            "message": "Yesterday audit completed successfully"
-        })
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-# Start background sync worker on server launch
-start_background_sync_worker()
+    return jsonify({
+        'success': True,
+        'reconciled': False,
+        'disabled': True,
+        'message': 'Yesterday automated sync is permanently disabled per user instruction.'
+    })
 
 if __name__ == '__main__':
     import os

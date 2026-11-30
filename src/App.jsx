@@ -8,7 +8,7 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { syncRealtimeSalesToSupabase, reconcileYesterdayClientSide, getLastSyncTime, getCooldownRemainingSeconds, canTriggerManualSync, getTodayRealtimeFileName, isExcludedDailySyncFile } from './sync/supabaseSync.js';
+import { isExcludedDailySyncFile } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache } from './sync/dbCache.js';
@@ -737,173 +737,23 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // Background auto-sync into staging layer (every 5 mins, does NOT disrupt UI)
-  useEffect(() => {
-    const interval = setInterval(async () => {
-      try {
-        const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-        const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
-        let synced = false;
-        try {
-          const resp = await fetch(`${backendUrl}/api/sync`, { method: 'POST' });
-          if (resp.ok) {
-            const res = await resp.json();
-            if (res && res.success) synced = true;
-          }
-        } catch {
-          // ignore
-        }
-        if (!synced) {
-          await syncRealtimeSalesToSupabase({ force: true });
-        }
-        // Background audit for yesterday if needed
-        reconcileYesterdayClientSide({ threshold: 10 }).catch(() => {});
-        setHasPendingUpdate(true);
-      } catch (e) {
-        console.warn('Background auto-sync:', e.message);
-      }
-    }, 5 * 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // On Refresh: Instant UI update in < 300ms from Supabase + guaranteed live Uniware sync with client fallback
+  // On Refresh: Reload all genuine uploaded files from Supabase
   const handleTriggerSync = async () => {
     if (isSyncing) return;
     setIsSyncing(true);
-    const now = new Date();
     try {
-      const todayFileName = getTodayRealtimeFileName();
-
-      // 1. FAST OPTIMISTIC READ (< 300ms): Read latest saved real-time dataset directly from Supabase for today
-      let { data: realtimeFiles, error: rtError } = await supabase
-        .from('uploaded_files')
-        .select('id, name, upload_date, record_count, data')
-        .eq('name', todayFileName);
-
-      // Fallback if not found by exact name: grab newest [REALTIME_SYNC]
-      if ((!realtimeFiles || realtimeFiles.length === 0) && !rtError) {
-        const fallbackRes = await supabase
-          .from('uploaded_files')
-          .select('id, name, upload_date, record_count, data')
-          .like('name', '[REALTIME_SYNC]%')
-          .order('upload_date', { ascending: false })
-          .limit(1);
-        realtimeFiles = fallbackRes.data;
+      if (typeof fetchData === 'function') {
+        await fetchData();
       }
-
-      if (!rtError && realtimeFiles && realtimeFiles.length > 0) {
-        const item = realtimeFiles[0];
-        const parsedRows = (item.data || []).map(row => ({
-          parsedDate: row.parsedDate ? new Date(row.parsedDate) : new Date(),
-          monthName: row.monthName || 'Unknown',
-          formattedDate: row.formattedDate || 'Unknown',
-          fy: row.fy || '2026',
-          priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-          division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
-          channel_name: normalizeChannelName(row.channel_name),
-          categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
-          item_color: row.item_color || 'Unknown',
-          item_type_size: row.item_type_size || 'Unknown'
-        }));
-
-        setUploadedFiles(prev => {
-          const exists = prev.some(f => f.id === item.id);
-          if (exists) {
-            return prev.map(f => f.id === item.id ? { ...f, uploadDate: new Date(item.upload_date), recordCount: item.record_count, data: parsedRows } : f);
-          } else {
-            return [{ id: item.id, name: item.name, uploadDate: new Date(item.upload_date), recordCount: item.record_count, data: parsedRows }, ...prev];
-          }
-        });
-      }
-
-      // 2. LIVE UNIWARE SYNC: Fetch absolute latest orders
-      let syncedSuccessfully = false;
-      const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-      const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
-
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-        const resp = await fetch(`${backendUrl}/api/sync`, { method: 'POST', signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data && data.success) {
-            syncedSuccessfully = true;
-            const { data: updatedFiles } = await supabase
-              .from('uploaded_files')
-              .select('id, name, upload_date, record_count, data')
-              .eq('name', todayFileName);
-            if (updatedFiles && updatedFiles.length > 0) {
-              const item = updatedFiles[0];
-              const parsedRows = (item.data || []).map(row => ({
-                parsedDate: row.parsedDate ? new Date(row.parsedDate) : new Date(),
-                monthName: row.monthName || 'Unknown',
-                formattedDate: row.formattedDate || 'Unknown',
-                fy: row.fy || '2026',
-                priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-                division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
-                channel_name: normalizeChannelName(row.channel_name),
-                categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
-                item_color: row.item_color || 'Unknown',
-                item_type_size: row.item_type_size || 'Unknown'
-              }));
-
-              setUploadedFiles(prev => {
-                const exists = prev.some(f => f.id === item.id);
-                if (exists) {
-                  return prev.map(f => f.id === item.id ? { ...f, uploadDate: new Date(item.upload_date), recordCount: item.record_count, data: parsedRows } : f);
-                } else {
-                  return [{ id: item.id, name: item.name, uploadDate: new Date(item.upload_date), recordCount: item.record_count, data: parsedRows }, ...prev];
-                }
-              });
-            }
-          }
-        }
-      } catch (beErr) {
-        console.warn('Backend sync unavailable, using direct client sync:', beErr.message);
-      }
-
-      // If backend was not available (404/network error/timeout), run direct client sync fallback
-      if (!syncedSuccessfully) {
-        const clientSyncRes = await syncRealtimeSalesToSupabase({ force: true });
-        if (clientSyncRes && clientSyncRes.rows) {
-          const parsedRows = clientSyncRes.rows.map(row => ({
-            parsedDate: row.parsedDate ? new Date(row.parsedDate) : new Date(),
-            monthName: row.monthName || 'Unknown',
-            formattedDate: row.formattedDate || 'Unknown',
-            fy: row.fy || '2026',
-            priceVal: parseFloat(row.priceVal ?? row.new_sp ?? 0) || 0,
-            division: resolveDivision(row.division, row.itemSku || row.barcode, row.item_color),
-            channel_name: normalizeChannelName(row.channel_name),
-            categories: resolveCategory(row.categories, row.itemSku || row.barcode, row.item_color),
-            item_color: row.item_color || 'Unknown',
-            item_type_size: row.item_type_size || 'Unknown'
-          }));
-
-          setUploadedFiles(prev => {
-            const exists = prev.some(f => f.name === todayFileName);
-            if (exists) {
-              return prev.map(f => f.name === todayFileName ? { ...f, uploadDate: clientSyncRes.timestamp, recordCount: clientSyncRes.rowsCount, data: parsedRows } : f);
-            } else {
-              return [{ id: `rt-${Date.now()}`, name: todayFileName, uploadDate: clientSyncRes.timestamp, recordCount: clientSyncRes.rowsCount, data: parsedRows }, ...prev];
-            }
-          });
-        }
-      }
-
-      // Immediately update Last Updated to right now
       const finalNow = new Date();
       setLastSyncTime(finalNow);
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('dyno_last_sync_time', finalNow.toISOString());
       }
-      setCooldownSeconds(300);
+      setCooldownSeconds(0);
       setHasPendingUpdate(false);
-
     } catch (err) {
-      console.error('Refresh sync error:', err);
-      alert(`Refresh sync note: ${err.message}`);
+      console.error('Refresh error:', err);
     } finally {
       setIsSyncing(false);
     }
@@ -1214,44 +1064,12 @@ Dyno Dashboard Auto-Mail`
       }));
       setUploadedFiles(formatted);
 
-      // Set lastSyncTime from today's [REALTIME_SYNC] file or latest
-      const todayFileName = getTodayRealtimeFileName();
-      const realtimeFile = formatted.find(f => f.name === todayFileName) || formatted.find(f => (f.name || '').startsWith('[REALTIME_SYNC]'));
-      if (realtimeFile && realtimeFile.uploadDate) {
-        setLastSyncTime(realtimeFile.uploadDate);
+      // Set lastSyncTime from latest uploaded manual file
+      if (formatted.length > 0 && formatted[0].uploadDate) {
+        setLastSyncTime(formatted[0].uploadDate);
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('dyno_last_sync_time', realtimeFile.uploadDate.toISOString());
+          localStorage.setItem('dyno_last_sync_time', formatted[0].uploadDate.toISOString());
         }
-      }
-
-      // Check if today's realtime file is missing or older than 10 minutes, trigger background sync
-      const now = new Date();
-      const needsBackgroundSync = !realtimeFile || !realtimeFile.uploadDate || ((now.getTime() - new Date(realtimeFile.uploadDate).getTime()) > 10 * 60 * 1000);
-      if (needsBackgroundSync) {
-        setTimeout(async () => {
-          try {
-            const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-            const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
-            let synced = false;
-            try {
-              const resp = await fetch(`${backendUrl}/api/sync`, { method: 'POST' });
-              if (resp.ok) {
-                const res = await resp.json();
-                if (res && res.success) synced = true;
-              }
-            } catch {
-              // ignore
-            }
-            if (!synced) {
-              await syncRealtimeSalesToSupabase({ force: true });
-            }
-            // Audit yesterday client-side whenever the app is opened
-            reconcileYesterdayClientSide({ threshold: 10 }).catch(() => {});
-            setHasPendingUpdate(true);
-          } catch (e) {
-            console.warn('Initial mount auto-sync:', e.message);
-          }
-        }, 1500);
       }
       
       // 2. Start background download
@@ -1288,7 +1106,6 @@ Dyno Dashboard Auto-Mail`
           console.log(`[Auto-Refresh] Tab focused after ${elapsedMinutes.toFixed(1)} mins inactivity. Refreshing data silently...`);
           try {
             await fetchData();
-            reconcileYesterdayClientSide({ threshold: 10 }).catch(() => {});
           } catch (e) {
             console.warn('[Auto-Refresh] Failed to refresh:', e.message);
           }
