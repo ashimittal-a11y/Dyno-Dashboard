@@ -1,3 +1,9 @@
+import ssl
+try:
+    ssl._create_default_https_context = ssl._create_unverified_context
+except Exception:
+    pass
+
 """
 Standalone 24/7 Real-Time Sync Worker in Pure Python for Railway Backend
 Ingests live Uniware orders from 12:01 AM IST to present with full pagination,
@@ -434,28 +440,189 @@ def get_uniware_order_count(from_date, to_date):
             time.sleep(1)
     return 0
 
-def get_day_window_ist(days_ago=1):
+def check_manual_file_covers_date(fname, day, month_idx, year):
     """
-    Returns full 24-hour UTC window from 00:00:00 IST to 23:59:59 IST for a past day.
+    Checks if a manual filename covers a specific day, month (1-12), and year.
+    Matches single day (e.g. '30 Nov', '30Nov') and date ranges (e.g. '26Nov-30Nov', '26-30 Nov').
     """
+    if not fname:
+        return False
+    fname_str = str(fname).strip()
+    if fname_str.startswith("[") or "FY25" in fname_str or "[DAILY_SYNC]" in fname_str.upper():
+        return False
+    
+    fname_lower = fname_str.lower()
+    months_long = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+    months_short = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    m_long = months_long[month_idx - 1]
+    m_short = months_short[month_idx - 1]
+    
+    if m_long not in fname_lower and m_short not in fname_lower:
+        return False
+        
+    # 1. Range match: e.g. 26Nov-29Nov, 26-29, 26_29, 26 to 29
+    range_matches = re.findall(r"(\d{1,2})\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\s*[-_to]+\s*(\d{1,2})", fname_lower)
+    for start_str, end_str in range_matches:
+        try:
+            start_d, end_d = int(start_str), int(end_str)
+            if start_d <= day <= end_d:
+                return True
+        except ValueError:
+            pass
+
+    # 2. Single day match: e.g. 30 Nov, 30Nov, Nov 30, 24 Nov
+    single_match = bool(re.search(rf"(^|[^\d])0?{day}([^\d]|$)", fname_lower))
+    return single_match
+
+def purge_obsolete_realtime_files(admin_token, all_files):
+    """
+    Deletes any [REALTIME_SYNC] file from Supabase whose date is already covered
+    by an uploaded manual Excel file.
+    """
+    months_short = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    realtime_files = [f for f in all_files if (f.get("name") or "").startswith("[REALTIME_SYNC]")]
+    manual_files = [f for f in all_files if not (f.get("name") or "").startswith("[") and "FY25" not in (f.get("name") or "")]
+
+    ids_to_delete = []
+    for rf in realtime_files:
+        rf_name = rf.get("name", "")
+        m = re.match(r"^\[REALTIME_SYNC\]\s*(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})", rf_name, re.I)
+        if m:
+            d_day = int(m.group(1))
+            m_str = m.group(2).lower()
+            d_year = int(m.group(3))
+            if m_str in months_short:
+                m_idx = months_short.index(m_str) + 1
+                is_covered = any(check_manual_file_covers_date(mf.get("name", ""), d_day, m_idx, d_year) for mf in manual_files)
+                if is_covered:
+                    print(f"[Auto-Purge] Synced file '{rf_name}' is covered by an uploaded manual file. Marking for deletion...")
+                    ids_to_delete.append(rf["id"])
+
+    for fid in ids_to_delete:
+        try:
+            del_req = urllib.request.Request(
+                f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{fid}",
+                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"},
+                method="DELETE"
+            )
+            with urllib.request.urlopen(del_req, timeout=20) as resp:
+                print(f"[Auto-Purge] Deleted obsolete synced file ID {fid}")
+        except Exception as e:
+            print(f"[Auto-Purge] Error deleting file {fid}: {e}")
+
+def execute_sync():
+    """
+    Syncs live Uniware orders for TODAY's date only (e.g. [REALTIME_SYNC] 30 Nov 2026).
+    If a manual file for today's date has already been uploaded, skips sync and purges any synced file.
+    Also purges any past [REALTIME_SYNC] file whose manual file has been uploaded.
+    """
+    timestamp = datetime.now(timezone.utc).isoformat()
+    print(f"\n[{timestamp}] [Python Sync] Checking real-time sync for today...")
+
+    admin_token = get_supabase_admin_token()
+
+    # 1. Fetch current files in Supabase
+    get_req = urllib.request.Request(
+        f"{SUPABASE_URL}/rest/v1/uploaded_files?select=id,name,record_count,upload_date&order=upload_date.desc&limit=200",
+        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"}
+    )
+    with urllib.request.urlopen(get_req, timeout=30) as resp:
+        all_files = json.loads(resp.read().decode('utf-8'))
+
+    # 2. Purge any obsolete [REALTIME_SYNC] files whose manual files are already uploaded
+    purge_obsolete_realtime_files(admin_token, all_files)
+
+    # 3. Check today's date in IST
     now = datetime.now(timezone.utc)
-    ist_offset = timedelta(hours=5, minutes=30)
-    ist_now = now + ist_offset
-    target_ist = ist_now - timedelta(days=days_ago)
+    ist_now = now + timedelta(hours=5, minutes=30)
+    today_day = ist_now.day
+    today_month = ist_now.month
+    today_year = ist_now.year
+    file_name = get_today_realtime_file_name()
 
-    start_utc = datetime(target_ist.year, target_ist.month, target_ist.day, 0, 0, 0, tzinfo=timezone.utc) - ist_offset
-    end_utc = datetime(target_ist.year, target_ist.month, target_ist.day, 23, 59, 59, tzinfo=timezone.utc) - ist_offset
+    # 4. Check if a manual verified Excel file exists for TODAY
+    manual_files = [f for f in all_files if not (f.get("name") or "").startswith("[") and "FY25" not in (f.get("name") or "")]
+    manual_for_today = any(check_manual_file_covers_date(mf.get("name", ""), today_day, today_month, today_year) for mf in manual_files)
 
-    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    file_name = f"[REALTIME_SYNC] {target_ist.day:02d} {months[target_ist.month - 1]} {target_ist.year}"
+    if manual_for_today:
+        print(f"[Python Sync] Manual file already exists for today ({file_name}). Skipping Uniware sync.")
+        # Ensure any leftover sync file for today is deleted
+        existing_today_rt = [f for f in all_files if f.get("name") == file_name]
+        for f in existing_today_rt:
+            try:
+                del_req = urllib.request.Request(
+                    f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{f['id']}",
+                    headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"},
+                    method="DELETE"
+                )
+                with urllib.request.urlopen(del_req, timeout=20):
+                    print(f"[Python Sync] Deleted {file_name} because manual file was uploaded.")
+            except Exception as e:
+                print(f"[Python Sync] Error deleting: {e}")
+        return {"success": True, "skipped": True, "reason": "Manual file uploaded for today"}
 
-    return start_utc.strftime("%Y-%m-%dT%H:%M:%S.000Z"), end_utc.strftime("%Y-%m-%dT%H:%M:%S.000Z"), file_name, target_ist
+    # 5. Ingest today's live orders from 00:00:00 IST to present
+    from_date = get_today_start_ist()
+    now_dt = datetime.now(timezone.utc) - timedelta(minutes=1)
+    to_date = now_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    print(f"[Python Sync] Ingesting orders for today ({file_name}) from {from_date} to {to_date}...")
+    order_codes = search_all_uniware_orders(from_date, to_date)
+    print(f"[Python Sync] Total orders discovered for today: {len(order_codes)}")
+
+    if not order_codes:
+        print("[Python Sync] No orders found for today so far.")
+        return {"success": True, "orders": 0, "rows": 0}
+
+    orders = fetch_orders_concurrently(order_codes, max_workers=8)
+    print(f"[Python Sync] Fetched {len(orders)} order details.")
+
+    rows = transform_all_orders(orders)
+    print(f"[Python Sync] Generated {len(rows)} normalized rows.")
+
+    # Save/upsert to Supabase
+    new_file_entry = {
+        "name": file_name,
+        "upload_date": datetime.now(timezone.utc).isoformat(),
+        "record_count": len(rows),
+        "data": rows
+    }
+
+    # Check if exists
+    existing = [f for f in all_files if f.get("name") == file_name]
+    if existing:
+        file_id = existing[0]["id"]
+        update_req = urllib.request.Request(
+            f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{file_id}",
+            data=json.dumps(new_file_entry).encode('utf-8'),
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": f"Bearer {admin_token}",
+                "Content-Type": "application/json"
+            },
+            method="PATCH"
+        )
+        with urllib.request.urlopen(update_req, timeout=30) as resp:
+            print(f"[Python Sync] Successfully updated '{file_name}' ({len(rows)} rows) in Supabase!")
+    else:
+        insert_req = urllib.request.Request(
+            f"{SUPABASE_URL}/rest/v1/uploaded_files",
+            data=json.dumps([new_file_entry]).encode('utf-8'),
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": f"Bearer {admin_token}",
+                "Content-Type": "application/json"
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(insert_req, timeout=30) as resp:
+            print(f"[Python Sync] Successfully inserted '{file_name}' ({len(rows)} rows) in Supabase!")
+
+    return {"success": True, "orders": len(orders), "rows": len(rows)}
 
 def audit_and_reconcile_yesterday(admin_token=None, threshold_diff=10, force=False):
-    print('[Audit Engine] Automated real-time sync is permanently disabled per user instruction.')
+    # Yesterday reconciliation disabled per user instruction. Manual Excel upload handles yesterday.
     return False
 
-def execute_sync(force_reconcile_yesterday=False):
-    print('[Python Sync] Automated real-time sync is permanently disabled per user instruction.')
-    return {'success': True, 'disabled': True, 'orders': 0, 'rows': 0}
-
+if __name__ == "__main__":
+    execute_sync()

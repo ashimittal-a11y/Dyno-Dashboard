@@ -8,7 +8,7 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds } from './sync/supabaseSync.js';
+import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache } from './sync/dbCache.js';
@@ -737,20 +737,42 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // On Refresh: Reload all genuine uploaded files from Supabase
+  // On Refresh: Sync today's real-time orders & refresh uploaded files
   const handleTriggerSync = async () => {
     if (isSyncing) return;
     setIsSyncing(true);
     try {
+      const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
+
+      let synced = false;
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        const resp = await fetch(`${backendUrl}/api/sync`, { method: 'POST', signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (resp.ok) {
+          const res = await resp.json();
+          if (res && res.success) synced = true;
+        }
+      } catch (beErr) {
+        console.warn('Backend sync error:', beErr.message);
+      }
+
+      if (!synced) {
+        await syncRealtimeSalesToSupabase({ force: true });
+      }
+
       if (typeof fetchData === 'function') {
         await fetchData();
       }
+
       const finalNow = new Date();
       setLastSyncTime(finalNow);
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('dyno_last_sync_time', finalNow.toISOString());
       }
-      setCooldownSeconds(0);
+      setCooldownSeconds(300);
       setHasPendingUpdate(false);
     } catch (err) {
       console.error('Refresh error:', err);
@@ -1052,6 +1074,9 @@ Dyno Dashboard Auto-Mail`
         });
       }
 
+      // Auto-purge any [REALTIME_SYNC] files whose dates are already covered by uploaded manual files
+      purgeObsoleteRealtimeSync(data);
+
       // Source-level filter: completely exclude [DAILY_SYNC] files before synchronization or state insertion
       const eligibleSourceFiles = data.filter(f => !isExcludedDailySyncFile(f.name));
 
@@ -1064,8 +1089,15 @@ Dyno Dashboard Auto-Mail`
       }));
       setUploadedFiles(formatted);
 
-      // Set lastSyncTime from latest uploaded manual file
-      if (formatted.length > 0 && formatted[0].uploadDate) {
+      // Set lastSyncTime from today's [REALTIME_SYNC] file or latest file
+      const todayFileName = getTodayRealtimeFileName();
+      const realtimeFile = formatted.find(f => f.name === todayFileName);
+      if (realtimeFile && realtimeFile.uploadDate) {
+        setLastSyncTime(realtimeFile.uploadDate);
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('dyno_last_sync_time', realtimeFile.uploadDate.toISOString());
+        }
+      } else if (formatted.length > 0 && formatted[0].uploadDate) {
         setLastSyncTime(formatted[0].uploadDate);
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem('dyno_last_sync_time', formatted[0].uploadDate.toISOString());
@@ -2085,6 +2117,7 @@ Dyno Dashboard Auto-Mail`
     }
 
     if (success) {
+      await purgeRealtimeSyncForManualFile(file, normalizedData);
       fetchData();
     } else {
       alert(`Error saving file to database: ${errorMessage}. If the file is too large, it partially uploaded.`);

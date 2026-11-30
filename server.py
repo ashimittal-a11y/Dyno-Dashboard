@@ -531,16 +531,35 @@ def send_po_email():
         traceback.print_exc()
         return jsonify({"error": f"Failed to send email: {str(e)}"}), 500
 
-# Real-time automated background worker disabled per user instruction.
-# Manual Excel uploads are the single source of truth.
+import threading
+import time
+from sync_worker import execute_sync
+
+def start_background_sync_worker():
+    def loop():
+        time.sleep(5)
+        while True:
+            try:
+                print("[Railway Sync Worker] Running today's real-time sync...")
+                res = execute_sync()
+                print(f"[Railway Sync Worker] Finished: {res}")
+            except Exception as e:
+                print(f"[Railway Sync Worker] Exception: {e}")
+            time.sleep(300)
+
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+
+# Start background sync worker for today's orders
+start_background_sync_worker()
 
 @app.route('/api/sync', methods=['GET', 'POST'])
 def trigger_realtime_sync_route():
-    return jsonify({
-        'success': True,
-        'disabled': True,
-        'message': 'Realtime automated sync is permanently disabled per user instruction. Manual Excel uploads are used.'
-    })
+    try:
+        res = execute_sync()
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route('/api/reconcile-yesterday', methods=['GET', 'POST'])
 def trigger_reconcile_yesterday_route():
@@ -548,7 +567,7 @@ def trigger_reconcile_yesterday_route():
         'success': True,
         'reconciled': False,
         'disabled': True,
-        'message': 'Yesterday automated sync is permanently disabled per user instruction.'
+        'message': 'Yesterday automated sync is permanently disabled. Manual Excel uploads are used for past days.'
     })
 
 if __name__ == '__main__':
