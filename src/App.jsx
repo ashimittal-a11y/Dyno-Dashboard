@@ -8,7 +8,7 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { isExcludedDailySyncFile } from './sync/supabaseSync.js';
+import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache } from './sync/dbCache.js';
