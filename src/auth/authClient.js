@@ -387,6 +387,67 @@ export async function adminFetchAuditLogs(limit = 100, token = null) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2A.3: Authoritative Backend Feature Flags & Safe Operations API
+// ---------------------------------------------------------------------------
+export async function fetchFeatureFlags(token = null) {
+  return apiRequest('/api/features', {
+    method: 'GET',
+    token,
+  });
+}
+
+export async function safeRecoStage(payload, token = null) {
+  return apiRequest('/api/safe-reco/stage', {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeRecoActivate(batchId, payload = {}, token = null) {
+  return apiRequest(`/api/safe-reco/${encodeURIComponent(batchId)}/activate`, {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeRecoHistory(limit = 50, token = null) {
+  return apiRequest(`/api/safe-reco/history?limit=${encodeURIComponent(limit)}`, {
+    method: 'GET',
+    token,
+  });
+}
+
+export async function safeRecoRollback(batchId, payload = {}, token = null) {
+  return apiRequest(`/api/safe-reco/${encodeURIComponent(batchId)}/rollback`, {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeFileDeletePreview(fileId, token = null) {
+  return apiRequest('/api/safe-files/delete-preview', {
+    method: 'POST',
+    body: { file_id: fileId },
+    token,
+  });
+}
+
+export async function safeFileDelete(fileId, { confirmed = true, deleteChunkGroup = true } = {}, token = null) {
+  return apiRequest('/api/safe-files/delete', {
+    method: 'POST',
+    body: {
+      file_id: fileId,
+      confirmed,
+      delete_chunk_group: deleteChunkGroup,
+    },
+    token,
+  });
+}
+
 export function generateStrongPassword(length = 12) {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';

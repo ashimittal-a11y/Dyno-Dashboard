@@ -1,0 +1,94 @@
+-- =============================================================================
+-- PROPOSAL ONLY — DO NOT EXECUTE WITHOUT EXPLICIT ADMINISTRATOR APPROVAL
+-- Dyno Dashboard — DYNO 2.0 Phase 2A.3 Safe Reconciliation, Staging & Versioning
+-- =============================================================================
+--
+-- PURPOSE:
+--   Bring the locally validated ACID staged reconciliation, versioned rollback,
+--   staged inventory replacement, safe append-only live-dates, and checkpointed
+--   raw-file deletion architecture to production Supabase PostgreSQL using true
+--   single-transaction PL/pgSQL RPCs.
+--
+-- SAFETY:
+--   Purely additive (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+--   Does NOT delete, alter, or overwrite any existing rows in `uploaded_files`
+--   or any historical sales, returns, inventory, or cancellation data.
+--
+-- =============================================================================
+
+-- 1. Optional additive versioning columns on public.uploaded_files (non-destructive)
+-- ALTER TABLE public.uploaded_files ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+-- ALTER TABLE public.uploaded_files ADD COLUMN IF NOT EXISTS version_id TEXT NULL;
+-- ALTER TABLE public.uploaded_files ADD COLUMN IF NOT EXISTS payload_checksum TEXT NULL;
+-- ALTER TABLE public.uploaded_files ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ NULL;
+-- CREATE INDEX IF NOT EXISTS idx_uploaded_files_status ON public.uploaded_files (status);
+
+-- 2. Isolated Staging Tables (Never queried by live dashboard views)
+-- CREATE TABLE IF NOT EXISTS public.staging_batches (
+--     batch_id TEXT PRIMARY KEY,
+--     op_type TEXT NOT NULL CHECK (op_type IN ('reconciliation', 'inventory', 'live_dates')),
+--     target_month TEXT NULL,
+--     target_year INTEGER NULL,
+--     target_fy TEXT NULL,
+--     file_name TEXT NOT NULL,
+--     file_checksum TEXT NOT NULL,
+--     expected_chunks INTEGER NOT NULL,
+--     expected_records INTEGER NOT NULL,
+--     received_chunks INTEGER NOT NULL DEFAULT 0,
+--     source_version_hash TEXT NOT NULL,
+--     preview_json JSONB NULL,
+--     validation_json JSONB NULL,
+--     status TEXT NOT NULL DEFAULT 'staging' CHECK (status IN ('staging', 'validated', 'preview_ready', 'failed', 'activated', 'rolled_back')),
+--     created_by TEXT NOT NULL,
+--     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--     activated_by TEXT NULL,
+--     activated_at TIMESTAMPTZ NULL
+-- );
+--
+-- CREATE TABLE IF NOT EXISTS public.staging_chunks (
+--     batch_id TEXT NOT NULL REFERENCES public.staging_batches(batch_id) ON DELETE CASCADE,
+--     chunk_index INTEGER NOT NULL,
+--     record_count INTEGER NOT NULL,
+--     chunk_checksum TEXT NOT NULL,
+--     data JSONB NOT NULL,
+--     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--     PRIMARY KEY (batch_id, chunk_index)
+-- );
+
+-- 3. Versioned Reconciliation History & Rollback Snapshots
+-- CREATE TABLE IF NOT EXISTS public.reconciliation_history (
+--     batch_id TEXT PRIMARY KEY,
+--     target_month TEXT NOT NULL,
+--     target_year INTEGER NOT NULL,
+--     target_fy TEXT NOT NULL,
+--     previous_version_id TEXT NOT NULL,
+--     new_version_id TEXT NOT NULL,
+--     existing_revenue NUMERIC(14,2) NOT NULL,
+--     corrected_revenue NUMERIC(14,2) NOT NULL,
+--     revenue_diff NUMERIC(14,2) NOT NULL,
+--     revenue_diff_pct NUMERIC(8,2) NOT NULL,
+--     existing_units INTEGER NOT NULL,
+--     corrected_units INTEGER NOT NULL,
+--     unit_diff INTEGER NOT NULL,
+--     existing_records INTEGER NOT NULL,
+--     corrected_records INTEGER NOT NULL,
+--     authorized_user TEXT NOT NULL,
+--     approval_timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--     status TEXT NOT NULL CHECK (status IN ('activated', 'rolled_back', 'failed')),
+--     validation_result TEXT NOT NULL,
+--     snapshot_json JSONB NOT NULL
+-- );
+
+-- 4. Atomic PostgreSQL RPCs (Single ACID Transaction via pg_advisory_xact_lock)
+--   - public.activate_reconciliation_batch(p_batch_id TEXT, p_actor_email TEXT)
+--     Acquires pg_advisory_xact_lock(hashtext('dyno_reconciliation')), checks active
+--     sync_locks, verifies source_version_hash, archives affected monthly rows & splits
+--     multi-month files, activates staged chunks, inserts reconciliation_history & audit log.
+--   - public.rollback_reconciliation_batch(p_batch_id TEXT, p_actor_email TEXT, p_force_override BOOLEAN)
+--     Acquires pg_advisory_xact_lock, checks for newer conflicting datasets, atomically
+--     archives replacement rows and restores previous archived rows.
+--   - public.activate_staged_inventory_batch(p_batch_id TEXT, p_actor_email TEXT)
+--     Acquires pg_advisory_xact_lock(hashtext('dyno_inventory')), verifies chunk count &
+--     checksums, archives prior inventory chunks, activates new chunks atomically.
+--
+-- All new tables must enable Admin/Service-Role Only RLS before production rollout.

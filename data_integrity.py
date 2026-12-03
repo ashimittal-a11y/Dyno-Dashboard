@@ -17,8 +17,12 @@ from collections import Counter
 
 
 # =============================================================================
-# FEATURE FLAGS (Conservative defaults — analytical exclusions DISABLED by default)
+# FEATURE FLAGS (Conservative defaults — all Phase 2A.3 & archive exclusions DISABLED by default)
 # =============================================================================
+def _is_production_runtime():
+    return bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
+
+
 def is_exclude_config_archives_enabled():
     """
     When True, excludes confirmed non-sales [CONFIG] archive records from
@@ -31,8 +35,44 @@ def is_sync_reliability_enabled():
     """
     Controls Phase 2A.2 sync locking, idempotency checksum, order-line dedup,
     and bounded retry behavior inside sync_worker.
+
+    SAFETY GUARD (Phase 2A.3): Cannot be enabled in production (Railway) unless
+    a validated cross-service distributed lock is explicitly confirmed via
+    DYNO_DISTRIBUTED_LOCK_VALIDATED=1.
     """
+    if _is_production_runtime():
+        if os.environ.get("DYNO_DISTRIBUTED_LOCK_VALIDATED", "0").strip().lower() not in ("1", "true", "yes"):
+            return False
     return os.environ.get("DYNO_SYNC_RELIABILITY_ENABLED", "1").strip().lower() in ("1", "true", "yes")
+
+
+def is_safe_reco_enabled():
+    """DYNO_V2_SAFE_RECO — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_SAFE_RECO", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_staged_inventory_enabled():
+    """DYNO_V2_STAGED_INVENTORY — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_STAGED_INVENTORY", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_safe_live_dates_enabled():
+    """DYNO_V2_SAFE_LIVE_DATES — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_SAFE_LIVE_DATES", "0").strip().lower() in ("1", "true", "yes")
+
+
+def get_all_feature_flags():
+    """
+    Single authoritative source of feature flag states shared by backend and
+    frontend (/api/features & /api/auth/me) so states can never drift or conflict.
+    """
+    return {
+        "DYNO_EXCLUDE_CONFIG_ARCHIVES": is_exclude_config_archives_enabled(),
+        "DYNO_SYNC_RELIABILITY_ENABLED": is_sync_reliability_enabled(),
+        "DYNO_V2_SAFE_RECO": is_safe_reco_enabled(),
+        "DYNO_V2_STAGED_INVENTORY": is_staged_inventory_enabled(),
+        "DYNO_V2_SAFE_LIVE_DATES": is_safe_live_dates_enabled(),
+    }
 
 
 # =============================================================================

@@ -274,7 +274,8 @@ def auth_me():
     principal, err_resp = require_authenticated(allow_password_change_pending=True)
     if err_resp:
         return err_resp
-    return jsonify({"success": True, "user": principal}), 200
+    from data_integrity import get_all_feature_flags
+    return jsonify({"success": True, "user": principal, "features": get_all_feature_flags()}), 200
 
 
 @auth_bp.route("/api/auth/logout", methods=["POST"])

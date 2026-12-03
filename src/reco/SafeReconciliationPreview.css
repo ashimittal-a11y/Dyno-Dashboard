@@ -1,0 +1,233 @@
+.safe-reco-panel {
+  margin-top: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.safe-reco-card {
+  background: rgba(39, 41, 61, 0.92);
+  border: 1px solid rgba(186, 84, 245, 0.25);
+  border-radius: 14px;
+  padding: 1.5rem;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.safe-reco-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.safe-reco-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.safe-reco-subtitle {
+  margin: 0.25rem 0 0 0;
+  font-size: 0.85rem;
+  color: #9a9a9a;
+}
+
+.safe-reco-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.safe-reco-badge.valid {
+  background: rgba(0, 242, 196, 0.14);
+  border: 1px solid rgba(0, 242, 196, 0.4);
+  color: #00f2c4;
+}
+
+.safe-reco-badge.invalid {
+  background: rgba(253, 93, 147, 0.15);
+  border: 1px solid rgba(253, 93, 147, 0.45);
+  color: #fd5d93;
+}
+
+.safe-reco-badge.warn {
+  background: rgba(255, 193, 7, 0.14);
+  border: 1px solid rgba(255, 193, 7, 0.4);
+  color: #ffd54f;
+}
+
+.safe-reco-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.safe-reco-kpi {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 1rem 1.15rem;
+}
+
+.safe-reco-kpi-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  margin-bottom: 0.35rem;
+}
+
+.safe-reco-kpi-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.safe-reco-kpi-sub {
+  margin-top: 0.35rem;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+
+.safe-reco-diff-pos {
+  color: #00f2c4;
+  font-weight: 700;
+}
+
+.safe-reco-diff-neg {
+  color: #fd5d93;
+  font-weight: 700;
+}
+
+.safe-reco-tables-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.safe-reco-table-wrap {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  padding: 1rem;
+  overflow-x: auto;
+}
+
+.safe-reco-table-wrap h4 {
+  margin: 0 0 0.75rem 0;
+  font-size: 0.92rem;
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.safe-reco-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.safe-reco-table th {
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  color: #94a3b8;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+}
+
+.safe-reco-table td {
+  padding: 0.55rem 0.6rem;
+  color: #f1f5f9;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.safe-reco-alert-box {
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  font-size: 0.85rem;
+  margin-bottom: 1rem;
+}
+
+.safe-reco-alert-box.error {
+  background: rgba(253, 93, 147, 0.12);
+  border: 1px solid rgba(253, 93, 147, 0.35);
+  color: #fda4af;
+}
+
+.safe-reco-alert-box.warning {
+  background: rgba(255, 193, 7, 0.1);
+  border: 1px solid rgba(255, 193, 7, 0.32);
+  color: #fde68a;
+}
+
+.safe-reco-confirm-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.safe-reco-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: #e2e8f0;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.safe-reco-actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.safe-reco-btn {
+  padding: 0.65rem 1.35rem;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 0.86rem;
+  cursor: pointer;
+  border: none;
+  transition: all 0.2s ease;
+}
+
+.safe-reco-btn.primary {
+  background: linear-gradient(135deg, #ba54f5 0%, #8965e0 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(186, 84, 245, 0.32);
+}
+
+.safe-reco-btn.primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.safe-reco-btn.secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.safe-reco-btn.danger {
+  background: rgba(253, 93, 147, 0.16);
+  border: 1px solid rgba(253, 93, 147, 0.42);
+  color: #fd5d93;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.78rem;
+}

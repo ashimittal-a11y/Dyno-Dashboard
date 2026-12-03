@@ -15,6 +15,7 @@ import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelEx
 import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
 import { UserManagementSection } from './admin/UserManagementSection.jsx';
 import { ForcePasswordChangeModal } from './auth/ForcePasswordChangeModal.jsx';
+import { SafeReconciliationPreview } from './reco/SafeReconciliationPreview.jsx';
 import {
   ADMIN_EMAIL,
   CACHE_USER_KEY,
@@ -32,7 +33,12 @@ import {
   fetchReaderFilesBatch,
   editorInsertFile,
   editorDeleteFile,
-  editorDeleteFilesByPrefix
+  editorDeleteFilesByPrefix,
+  fetchFeatureFlags,
+  safeRecoStage,
+  safeRecoActivate,
+  safeRecoHistory,
+  safeRecoRollback
 } from './auth/authClient.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
@@ -746,6 +752,66 @@ function App() {
     onConfirm: null,
     onCancel: null
   });
+
+  // Phase 2A.3: Authoritative Backend Feature Flags (all disabled by default until backend enables)
+  const [backendFeatures, setBackendFeatures] = useState({
+    DYNO_EXCLUDE_CONFIG_ARCHIVES: false,
+    DYNO_SYNC_RELIABILITY_ENABLED: false,
+    DYNO_V2_SAFE_RECO: false,
+    DYNO_V2_STAGED_INVENTORY: false,
+    DYNO_V2_SAFE_LIVE_DATES: false,
+  });
+  const [safeRecoPreview, setSafeRecoPreview] = useState(null);
+  const [safeRecoHistoryList, setSafeRecoHistoryList] = useState([]);
+  const [isActivatingSafeReco, setIsActivatingSafeReco] = useState(false);
+  const [isRollingBackSafeReco, setIsRollingBackSafeReco] = useState(false);
+
+  // Phase 2A.3: Safe Raw File Deletion Confirmation Modal State
+  const [deleteFileModal, setDeleteFileModal] = useState({
+    isOpen: false,
+    file: null,
+    chunkGroup: [],
+    category: 'Sales',
+    totalRecords: 0,
+    dateRange: 'Unknown',
+    isDeleting: false,
+  });
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    const loadFeatures = async () => {
+      try {
+        const token = getActiveBearerToken(session);
+        const res = await fetchFeatureFlags(token);
+        if (!cancelled && res && res.features) {
+          setBackendFeatures(prev => ({ ...prev, ...res.features }));
+        }
+      } catch {
+        // Keep safe defaults (all Phase 2A.3 flags disabled) if backend is unreachable
+      }
+    };
+    loadFeatures();
+    return () => { cancelled = true; };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || !canOperate || activePage !== 'reco' || !backendFeatures.DYNO_V2_SAFE_RECO) return;
+    let cancelled = false;
+    const loadHistory = async () => {
+      try {
+        const token = getActiveBearerToken(session);
+        const res = await safeRecoHistory(25, token);
+        if (!cancelled && res && Array.isArray(res.history)) {
+          setSafeRecoHistoryList(res.history);
+        }
+      } catch {
+        // Non-fatal in local preview mode
+      }
+    };
+    loadHistory();
+    return () => { cancelled = true; };
+  }, [session, canOperate, activePage, backendFeatures.DYNO_V2_SAFE_RECO]);
 
   const [skuSortField, setSkuSortField] = useState('units'); // 'units' or 'returns'
   const [skuSortDirection, setSkuSortDirection] = useState('desc'); // 'asc' or 'desc'
@@ -2961,7 +3027,7 @@ Dyno Dashboard Auto-Mail`
           const metaRes = await fetchReaderFilesMetadata({ token });
           const launchMeta = (metaRes.files || []).filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
           if (launchMeta.length > 0) {
-            const batchRes = await fetchReaderFileBatch({ token, ids: launchMeta.map(f => f.id) });
+            const batchRes = await fetchReaderFilesBatch(launchMeta.map(f => f.id), { token });
             launchDateFiles = batchRes.files || [];
           }
         } else {
@@ -3110,7 +3176,7 @@ Dyno Dashboard Auto-Mail`
         });
         for (let i = 0; i < candidateMeta.length; i += 10) {
           const sliceIds = candidateMeta.slice(i, i + 10).map(f => f.id);
-          const batchRes = await fetchReaderFileBatch({ token, ids: sliceIds });
+          const batchRes = await fetchReaderFilesBatch(sliceIds, { token });
           dbFiles.push(...(batchRes.files || []));
         }
       } else {
@@ -3330,12 +3396,49 @@ Dyno Dashboard Auto-Mail`
 
         const missingColumns = validateSalesData(parsedData);
 
-        if (missingColumns.length > 0) {
+        const runRecoDispatch = async () => {
+          if (backendFeatures.DYNO_V2_SAFE_RECO) {
+            try {
+              const token = getActiveBearerToken(session);
+              const chunkSize = 1000;
+              const chunks = [];
+              for (let i = 0; i < normalizedData.length; i += chunkSize) {
+                const slice = normalizedData.slice(i, i + chunkSize);
+                chunks.push({
+                  chunk_index: chunks.length,
+                  rows: slice,
+                  record_count: slice.length,
+                });
+              }
+              const fileChecksum = await computeFileChecksum(normalizedData);
+              const res = await safeRecoStage({
+                target_month: recoMonth,
+                target_year: Number(recoYear),
+                file_name: recoFile ? recoFile.name : `Reconciled_${recoMonth}_${recoYear}.xlsx`,
+                file_checksum: fileChecksum,
+                chunks,
+                expected_chunks: chunks.length,
+                expected_records: normalizedData.length,
+              }, token);
+              setSafeRecoPreview(res.preview || null);
+              setRecoError('');
+              setRecoSuccess('');
+              setIsReconciling(false);
+            } catch (stageErr) {
+              setRecoError(stageErr.message || 'Safe reconciliation staging failed. Active data was not modified.');
+              setIsReconciling(false);
+            }
+          } else {
+            saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+          }
+        };
+
+        if (missingColumns.length > 0 && !backendFeatures.DYNO_V2_SAFE_RECO) {
           setValidationModal({
             isOpen: true,
             missingColumns,
             onConfirm: () => {
-              saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+              runRecoDispatch();
               setValidationModal(prev => ({ ...prev, isOpen: false }));
             },
             onCancel: () => {
@@ -3349,7 +3452,7 @@ Dyno Dashboard Auto-Mail`
           return;
         }
 
-        saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+        runRecoDispatch();
 
       } catch (err) {
         console.error(err);
@@ -3358,6 +3461,48 @@ Dyno Dashboard Auto-Mail`
       }
     };
     reader.readAsBinaryString(recoFile);
+  };
+
+  // Phase 2A.3: Safe Reconciliation Activate & Rollback Handlers (active only when DYNO_V2_SAFE_RECO is enabled)
+  const handleActivateSafeReco = async (batchId) => {
+    if (!canOperate || !batchId) return;
+    setIsActivatingSafeReco(true);
+    setRecoError('');
+    try {
+      const token = getActiveBearerToken(session);
+      const res = await safeRecoActivate(batchId, {
+        confirmed: true,
+        expected_source_version_hash: safeRecoPreview?.source_version_hash || '',
+      }, token);
+      setSafeRecoPreview(null);
+      setRecoSuccess(`Atomic reconciliation activated for ${res.target_month} ${res.target_year} (${res.new_records} records). Previous snapshot preserved for rollback.`);
+      const hist = await safeRecoHistory(25, token);
+      if (hist && Array.isArray(hist.history)) setSafeRecoHistoryList(hist.history);
+    } catch (err) {
+      setRecoError(err.message || 'Atomic activation failed — previous data remains intact.');
+    } finally {
+      setIsActivatingSafeReco(false);
+    }
+  };
+
+  const handleRollbackSafeReco = async (batchId, forceConflictOverride = false) => {
+    if (!canOperate || !batchId) return;
+    setIsRollingBackSafeReco(true);
+    setRecoError('');
+    try {
+      const token = getActiveBearerToken(session);
+      const res = await safeRecoRollback(batchId, {
+        confirmed: true,
+        force_conflict_override: forceConflictOverride,
+      }, token);
+      setRecoSuccess(`Rollback complete for ${res.target_month} ${res.target_year} (restored ${res.restored_files} prior file snapshots).`);
+      const hist = await safeRecoHistory(25, token);
+      if (hist && Array.isArray(hist.history)) setSafeRecoHistoryList(hist.history);
+    } catch (err) {
+      setRecoError(err.message || 'Rollback failed — active data unchanged.');
+    } finally {
+      setIsRollingBackSafeReco(false);
+    }
   };
 
   const handleReturnUpload = (e) => {
@@ -3663,6 +3808,71 @@ Dyno Dashboard Auto-Mail`
       setUploadedFiles(prev => prev.filter(f => f.id !== fileId));
     } else {
       alert("Error deleting file.");
+    }
+  };
+
+  // Phase 2A.3: Safe Raw File Deletion with Impact Preview & Chunk-Group Protection
+  const openSafeDeleteModal = (file) => {
+    if (!canOperate || !file) return;
+    const name = file.name || '';
+    let category = 'Sales';
+    if (name.startsWith('[RETURN]')) category = 'Returns';
+    else if (name.startsWith('[INVENTORY]')) category = 'Inventory';
+    else if (name.startsWith('[CANCELLATION]')) category = 'Cancellations';
+    else if (name.startsWith('[LAUNCH_DATES]')) category = 'SKU Live Dates';
+    else if (name.startsWith('[RECO]')) category = 'Reconciled Sales';
+    else if (name.startsWith('[REALTIME_SYNC]')) category = 'Realtime Sync';
+    else if (name.startsWith('[CONFIG]')) category = 'Config / Archive';
+
+    const chunkMatch = name.match(/^(.*)\s+\(Part\s+\d+\/\d+\)\s*$/i);
+    let chunkGroup = [file];
+    if (chunkMatch) {
+      const baseName = chunkMatch[1].trim();
+      chunkGroup = uploadedFiles.filter(f => {
+        const m = (f.name || '').match(/^(.*)\s+\(Part\s+\d+\/\d+\)\s*$/i);
+        return m && m[1].trim() === baseName;
+      });
+      if (!chunkGroup.length) chunkGroup = [file];
+    }
+
+    const totalRecords = chunkGroup.reduce((acc, f) => acc + (Number(f.recordCount) || (Array.isArray(f.data) ? f.data.length : 0)), 0);
+    const dates = [];
+    chunkGroup.forEach(f => {
+      (Array.isArray(f.data) ? f.data : []).forEach(r => {
+        const d = r?.formattedDate || r?.order_date || r?.date || r?.sale_order_date;
+        if (d) dates.push(String(d).slice(0, 10));
+      });
+    });
+    dates.sort();
+    const dateRange = dates.length > 0 ? `${dates[0]} to ${dates[dates.length - 1]}` : 'Not date-scoped / metadata-only';
+
+    setDeleteFileModal({
+      isOpen: true,
+      file,
+      chunkGroup,
+      category,
+      totalRecords,
+      dateRange,
+      isDeleting: false,
+    });
+  };
+
+  const confirmSafeDeleteFile = async () => {
+    if (!canOperate || !deleteFileModal.isOpen || deleteFileModal.isDeleting) return;
+    setDeleteFileModal(prev => ({ ...prev, isDeleting: true }));
+    const targetIds = (deleteFileModal.chunkGroup || []).map(f => f.id).filter(Boolean);
+    const failed = [];
+    for (const id of targetIds) {
+      const { error } = await deleteFilesAuthorized({ id });
+      if (error) failed.push(id);
+    }
+    if (failed.length === 0) {
+      const removedSet = new Set(targetIds);
+      setUploadedFiles(prev => prev.filter(f => !removedSet.has(f.id)));
+      setDeleteFileModal({ isOpen: false, file: null, chunkGroup: [], category: 'Sales', totalRecords: 0, dateRange: 'Unknown', isDeleting: false });
+    } else {
+      alert(`Error deleting ${failed.length} file(s). Please retry.`);
+      setDeleteFileModal(prev => ({ ...prev, isDeleting: false }));
     }
   };
 
@@ -5901,8 +6111,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                             <td>
                               <button 
                                 className="delete-btn" 
-                                onClick={() => handleDeleteFile(file.id)}
-                                title="Remove file from dashboard"
+                                onClick={() => openSafeDeleteModal(file)}
+                                title="Review impact and remove file from dashboard"
                               >
                                 <Trash2 size={16} />
                               </button>
@@ -6909,6 +7119,18 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 </div>
               </div>
             </div>
+
+            {backendFeatures.DYNO_V2_SAFE_RECO && (
+              <SafeReconciliationPreview
+                preview={safeRecoPreview}
+                history={safeRecoHistoryList}
+                isActivating={isActivatingSafeReco}
+                isRollingBack={isRollingBackSafeReco}
+                onConfirmActivate={handleActivateSafeReco}
+                onCancelPreview={() => setSafeRecoPreview(null)}
+                onRollback={handleRollbackSafeReco}
+              />
+            )}
           </div>
         ) : activePage === 'inventory' ? (
           <div className="dashboard-content">
@@ -9729,6 +9951,127 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 }}
               >
                 Proceed Anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2A.3: Safe Raw File Deletion Confirmation Modal */}
+      {deleteFileModal.isOpen && deleteFileModal.file && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '100%',
+          background: 'rgba(0, 0, 0, 0.75)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          zIndex: 10001,
+          padding: '1rem'
+        }}>
+          <div className="card" style={{
+            width: '100%',
+            maxWidth: '560px',
+            padding: '2rem',
+            background: 'rgba(30, 30, 47, 0.98)',
+            border: '1px solid rgba(239, 68, 68, 0.45)',
+            borderRadius: '16px',
+            boxShadow: '0 10px 40px rgba(0, 0, 0, 0.55)'
+          }}>
+            <h3 style={{ color: '#ff8a80', margin: '0 0 0.5rem 0', fontSize: '1.25rem', fontWeight: 700 }}>
+              Confirm File Deletion
+            </h3>
+            <p style={{ color: 'var(--text-secondary)', margin: '0 0 1rem 0', fontSize: '0.88rem' }}>
+              Review the deletion impact carefully before removing this file from the dashboard.
+            </p>
+
+            <div style={{
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: '10px',
+              padding: '0.9rem 1rem',
+              marginBottom: '1rem',
+              fontSize: '0.84rem',
+              color: '#e2e8f0',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.55rem'
+            }}>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>File Name:</span>{' '}
+                <strong>{deleteFileModal.file.name}</strong>
+              </div>
+              <div>
+                <span style={{ color: 'var(--text-secondary)' }}>Category:</span>{' '}
+                <strong style={{ color: '#ba54f5' }}>{deleteFileModal.category}</strong>
+              </div>
+              <div>
+                <span style={{ color: 'var(--text-secondary)' }}>Affected Records:</span>{' '}
+                <strong>{formatNumber(deleteFileModal.totalRecords)}</strong>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Date Range:</span>{' '}
+                <strong>{deleteFileModal.dateRange}</strong>
+              </div>
+            </div>
+
+            {deleteFileModal.chunkGroup.length > 1 && (
+              <div style={{
+                background: 'rgba(255, 193, 7, 0.1)',
+                border: '1px solid rgba(255, 193, 7, 0.35)',
+                borderRadius: '10px',
+                padding: '0.75rem 1rem',
+                marginBottom: '1rem',
+                color: '#ffd54f',
+                fontSize: '0.83rem',
+                lineHeight: 1.5
+              }}>
+                <strong>Chunk-Group Protection Active:</strong> This file is part of a {deleteFileModal.chunkGroup.length}-part chunked upload. To prevent broken partial datasets, confirming will remove all {deleteFileModal.chunkGroup.length} parts together.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+              <button
+                onClick={() => setDeleteFileModal({ isOpen: false, file: null, chunkGroup: [], category: 'Sales', totalRecords: 0, dateRange: 'Unknown', isDeleting: false })}
+                disabled={deleteFileModal.isDeleting}
+                className="toggle-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmSafeDeleteFile}
+                disabled={deleteFileModal.isDeleting}
+                className="upload-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: deleteFileModal.isDeleting ? 'not-allowed' : 'pointer',
+                  opacity: deleteFileModal.isDeleting ? 0.65 : 1
+                }}
+              >
+                {deleteFileModal.isDeleting
+                  ? 'Deleting...'
+                  : deleteFileModal.chunkGroup.length > 1
+                    ? `Delete All ${deleteFileModal.chunkGroup.length} Parts`
+                    : 'Confirm Delete'}
               </button>
             </div>
           </div>
