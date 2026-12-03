@@ -179,7 +179,16 @@ class DynoIntelligenceStore:
         finally:
             conn.close()
 
-    def update_action_status(self, action_id, new_status, actor_email, comment="", assigned_to=None, after_metric=None):
+    def update_action_status(
+        self,
+        action_id,
+        new_status,
+        actor_email,
+        comment="",
+        assigned_to=None,
+        after_metric=None,
+        expected_version=None,
+    ):
         if new_status not in VALID_ACTION_STATUSES:
             raise ValueError(f"Invalid status '{new_status}'. Allowed: {', '.join(VALID_ACTION_STATUSES)}.")
         now = _utc_iso()
@@ -190,13 +199,29 @@ class DynoIntelligenceStore:
             if not row:
                 conn.execute("ROLLBACK")
                 raise KeyError("Action not found.")
-            prev_status = row["status"]
-            next_assignee = assigned_to if assigned_to is not None else row["assigned_to"]
-            next_after = after_metric if after_metric is not None else row["after_metric"]
-            conn.execute(
-                "UPDATE intelligence_actions SET status = ?, assigned_to = ?, after_metric = ?, updated_at = ? WHERE action_id = ?",
-                (new_status, next_assignee, next_after, now, action_id),
-            )
+            row_dict = dict(row)
+            # Optimistic concurrency guard using updated_at / version token when supplied
+            current_ver = int(row_dict.get("version") or 1)
+            if expected_version is not None and int(expected_version) != current_ver:
+                conn.execute("ROLLBACK")
+                raise StaleUpdateConflictError(
+                    f"Stale update rejected for {action_id}: expected version {expected_version}, current is {current_ver}."
+                )
+            prev_status = row_dict["status"]
+            next_assignee = assigned_to if assigned_to is not None else row_dict["assigned_to"]
+            next_after = after_metric if after_metric is not None else row_dict["after_metric"]
+            next_ver = current_ver + 1
+            try:
+                conn.execute(
+                    "UPDATE intelligence_actions SET status = ?, assigned_to = ?, after_metric = ?, version = ?, updated_at = ? WHERE action_id = ?",
+                    (new_status, next_assignee, next_after, next_ver, now, action_id),
+                )
+            except sqlite3.OperationalError:
+                conn.execute("ALTER TABLE intelligence_actions ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+                conn.execute(
+                    "UPDATE intelligence_actions SET status = ?, assigned_to = ?, after_metric = ?, version = ?, updated_at = ? WHERE action_id = ?",
+                    (new_status, next_assignee, next_after, next_ver, now, action_id),
+                )
             conn.execute(
                 "INSERT INTO intelligence_action_history (event_id, action_id, previous_status, new_status, assigned_to, comment, actor_email, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (f"ev_{uuid.uuid4().hex[:10]}", action_id, prev_status, new_status, next_assignee, str(comment or "").strip(), actor_email, now),
@@ -209,6 +234,7 @@ class DynoIntelligenceStore:
                 "new_status": new_status,
                 "assigned_to": next_assignee,
                 "after_metric": next_after,
+                "version": next_ver,
                 "updated_at": now,
             }
         except Exception:
@@ -245,6 +271,132 @@ class DynoIntelligenceStore:
             conn.close()
 
 
+class StaleUpdateConflictError(RuntimeError):
+    """Raised when an optimistic concurrency check detects a stale update."""
+
+
+class PostgresIntelligenceStore:
+    """
+    Production-compatible PostgreSQL adapter for Smart Intelligence metadata
+    (Migration 006: intelligence_actions, intelligence_action_history,
+    intelligence_alerts, intelligence_alert_history, intelligence_ai_audit).
+
+    Enforces isolation guard when DYNO_ISOLATED_MODE=1 unless an explicit test
+    connection factory is injected.
+    """
+
+    backend_type = "postgres"
+
+    def __init__(self, dsn=None, conn_factory=None):
+        self.dsn = dsn or os.environ.get("DATABASE_URL", "")
+        self._conn_factory = conn_factory
+
+    def _connect(self):
+        if self._conn_factory is not None:
+            return self._conn_factory()
+        if os.environ.get("DYNO_ISOLATED_MODE", "0") == "1":
+            raise RuntimeError(
+                "ISOLATED_MODE_BLOCK: PostgresIntelligenceStore cannot connect to external PostgreSQL when DYNO_ISOLATED_MODE=1."
+            )
+        if not self.dsn:
+            raise RuntimeError("DATABASE_URL is required for PostgresIntelligenceStore.")
+        import psycopg2
+        return psycopg2.connect(self.dsn)
+
+    def update_action_status(
+        self,
+        action_id,
+        new_status,
+        actor_email,
+        comment="",
+        assigned_to=None,
+        after_metric=None,
+        expected_version=None,
+        actor_role="editor",
+    ):
+        if new_status not in VALID_ACTION_STATUSES:
+            raise ValueError(f"Invalid status '{new_status}'.")
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT ok, conflict, current_version, previous_status, new_status "
+                    "FROM public.dyno_v2_update_intelligence_action_status(%s, %s, %s, %s, %s, %s)",
+                    (action_id, new_status, actor_email, actor_role, str(comment or "").strip(), expected_version),
+                )
+                row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                raise KeyError("Action not found.")
+            ok, conflict, curr_ver, prev_status, next_status = row
+            if conflict:
+                conn.rollback()
+                raise StaleUpdateConflictError(
+                    f"Stale update conflict on {action_id}: current version is {curr_ver}."
+                )
+            if not ok:
+                conn.rollback()
+                raise KeyError("Action not found.")
+            conn.commit()
+            return {
+                "success": True,
+                "action_id": action_id,
+                "previous_status": prev_status,
+                "new_status": next_status,
+                "version": curr_ver,
+                "backend": "postgres",
+            }
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def log_ai_query(self, actor_email, actor_role, question_text, intent, blocked_reason=None, permitted_sections=None):
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO public.intelligence_ai_audit "
+                    "(actor_email, actor_role, intent, status, engine_mode, query_preview, permitted_sections) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (
+                        actor_email,
+                        actor_role,
+                        str(intent or "unknown"),
+                        "blocked" if blocked_reason else "answered",
+                        "deterministic_local",
+                        str(question_text or "")[:160],
+                        list(permitted_sections or []),
+                    ),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            return row[0] if row else None
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
+def resolve_intelligence_backend_mode():
+    """Determines whether PostgreSQL or isolated local SQLite is selected."""
+    if os.environ.get("DYNO_ISOLATED_MODE", "0") == "1":
+        return "sqlite"
+    auth_mode = os.environ.get("DYNO_AUTH_STORE", "sqlite").strip().lower()
+    intel_mode = os.environ.get("DYNO_INTELLIGENCE_STORE", auth_mode).strip().lower()
+    if intel_mode in ("postgres", "postgresql", "supabase") and os.environ.get("DATABASE_URL"):
+        return "postgres"
+    return "sqlite"
+
+
 _intel_lock = threading.Lock()
 _intel_store = None
 
@@ -255,10 +407,14 @@ def get_intelligence_store():
         return _intel_store
     with _intel_lock:
         if _intel_store is None:
-            default_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "data",
-                "dyno_intelligence_local.db",
-            )
-            _intel_store = DynoIntelligenceStore(db_path=os.environ.get("DYNO_INTELLIGENCE_DB_PATH", default_path))
+            mode = resolve_intelligence_backend_mode()
+            if mode == "postgres":
+                _intel_store = PostgresIntelligenceStore()
+            else:
+                default_path = os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)),
+                    "data",
+                    "dyno_intelligence_local.db",
+                )
+                _intel_store = DynoIntelligenceStore(db_path=os.environ.get("DYNO_INTELLIGENCE_DB_PATH", default_path))
     return _intel_store

@@ -24,7 +24,7 @@ from auth_routes import (
     require_editor_or_admin,
 )
 from data_integrity import is_ai_external_llm_enabled
-from dyno_actions_store import get_intelligence_store
+from dyno_actions_store import get_intelligence_store, StaleUpdateConflictError
 
 intelligence_bp = Blueprint("intelligence_bp", __name__)
 
@@ -92,8 +92,11 @@ def update_intelligence_action_status_route(action_id):
             comment=payload.get("comment", ""),
             assigned_to=payload.get("assigned_to"),
             after_metric=payload.get("after_metric"),
+            expected_version=payload.get("expected_version"),
         )
         return jsonify(res), 200
+    except StaleUpdateConflictError as e:
+        return _error_response(str(e), code="STALE_UPDATE_CONFLICT", status=409)
     except KeyError as e:
         return _error_response(str(e), code="NOT_FOUND", status=404)
     except ValueError as e:

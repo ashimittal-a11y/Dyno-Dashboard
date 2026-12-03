@@ -24,19 +24,60 @@ const toDate = (r) => {
 
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-function predictNextWmaTrend(historyValues) {
+function predictNaive(historyValues) {
+  return historyValues.length > 0 ? Math.max(0, historyValues[historyValues.length - 1]) : 0;
+}
+
+function predictSeasonalNaive7(historyValues) {
+  const n = historyValues.length;
+  if (n >= 7) return Math.max(0, historyValues[n - 7]);
+  return predictNaive(historyValues);
+}
+
+function predictSma7(historyValues) {
   const n = historyValues.length;
   if (n === 0) return 0;
-  const window = historyValues.slice(-Math.min(7, n));
+  const win = historyValues.slice(-Math.min(7, n));
+  return Math.max(0, win.reduce((s, v) => s + v, 0) / win.length);
+}
+
+function predictWma7(historyValues) {
+  const n = historyValues.length;
+  if (n === 0) return 0;
+  const win = historyValues.slice(-Math.min(7, n));
   let wSum = 0;
   let vSum = 0;
-  window.forEach((v, i) => {
+  win.forEach((v, i) => {
     const w = i + 1;
     wSum += w;
     vSum += v * w;
   });
-  const wma = vSum / wSum;
-  // Lightly damped OLS slope over last 14 days (prevents runaway extrapolation)
+  return Math.max(0, vSum / wSum);
+}
+
+function predictDampedTrend(historyValues) {
+  const n = historyValues.length;
+  if (n === 0) return 0;
+  const last = historyValues[n - 1];
+  const trendWin = historyValues.slice(-Math.min(14, n));
+  const tn = trendWin.length;
+  if (tn < 4) return Math.max(0, last);
+  const meanX = (tn - 1) / 2;
+  const meanY = trendWin.reduce((s, y) => s + y, 0) / tn;
+  let num = 0, den = 0;
+  trendWin.forEach((y, x) => {
+    num += (x - meanX) * (y - meanY);
+    den += (x - meanX) ** 2;
+  });
+  const slope = den > 0 ? num / den : 0;
+  const dampedSlope = Math.max(-last * 0.05, Math.min(last * 0.05, slope * 0.4));
+  return Math.max(0, last + dampedSlope);
+}
+
+function predictNextWmaTrend(historyValues) {
+  const n = historyValues.length;
+  if (n === 0) return 0;
+  const wma = predictWma7(historyValues);
   const trendWin = historyValues.slice(-Math.min(14, n));
   const tn = trendWin.length;
   if (tn < 4) return Math.max(0, wma);
@@ -51,6 +92,15 @@ function predictNextWmaTrend(historyValues) {
   const dampedSlope = Math.max(-wma * 0.05, Math.min(wma * 0.05, slope * 0.35));
   return Math.max(0, wma + dampedSlope);
 }
+
+const CANDIDATE_MODELS = [
+  { id: 'naive', label: 'Naive Persistence', minHistory: 1, fn: predictNaive },
+  { id: 'seasonal_naive_7', label: 'Seasonal Naive (7-day)', minHistory: 14, fn: predictSeasonalNaive7 },
+  { id: 'sma_7', label: 'Simple Moving Average (SMA-7)', minHistory: 4, fn: predictSma7 },
+  { id: 'wma_7', label: 'Weighted Moving Average (WMA-7)', minHistory: 4, fn: predictWma7 },
+  { id: 'damped_trend', label: 'Damped Linear Trend (OLS-14)', minHistory: 5, fn: predictDampedTrend },
+  { id: 'wma_ols_hybrid', label: 'WMA-7 + Damped OLS-14', minHistory: 5, fn: predictNextWmaTrend },
+];
 
 export const computeDynoPredict = ({
   salesData = [],
@@ -114,11 +164,34 @@ export const computeDynoPredict = ({
     };
   }
 
-  // Walk-forward backtest on final 25% holdout window (strictly NO future leakage!)
+  // Rolling-origin model selection strictly inside training split (0..trainEnd) — zero holdout leakage!
   const values = actualSeries.map((d) => d.revenue);
   const valCount = Math.max(3, Math.floor(values.length * 0.25));
   const trainEnd = values.length - valCount;
+  const trainValues = values.slice(0, trainEnd);
 
+  const eligibleModels = CANDIDATE_MODELS.filter((m) => trainValues.length >= m.minHistory);
+  const cvStart = Math.max(4, Math.floor(trainValues.length * 0.5));
+  const modelComparison = eligibleModels.map((m) => {
+    let absErr = 0;
+    let actSum = 0;
+    let count = 0;
+    for (let i = cvStart; i < trainValues.length; i++) {
+      const slice = trainValues.slice(0, i);
+      const pred = m.fn(slice);
+      absErr += Math.abs(trainValues[i] - pred);
+      actSum += trainValues[i];
+      count += 1;
+    }
+    const cvMAE = count > 0 ? Math.round(absErr / count) : 0;
+    const cvWAPE = actSum > 0 ? Number(((absErr / actSum) * 100).toFixed(2)) : 0;
+    return { id: m.id, label: m.label, cvMAE, cvWAPE, folds: count };
+  }).sort((a, b) => a.cvWAPE - b.cvWAPE || a.cvMAE - b.cvMAE);
+
+  const winningMeta = modelComparison[0] || { id: 'naive', label: 'Naive Persistence', cvMAE: 0, cvWAPE: 0, folds: 0 };
+  const winningModel = CANDIDATE_MODELS.find((m) => m.id === winningMeta.id) || CANDIDATE_MODELS[0];
+
+  // Evaluate selected model ONCE on untouched final holdout window (trainEnd..values.length)
   let modelAbsErr = 0;
   let naiveAbsErr = 0;
   let actualValSum = 0;
@@ -127,8 +200,8 @@ export const computeDynoPredict = ({
   for (let i = trainEnd; i < values.length; i++) {
     const trainSlice = values.slice(0, i); // Strictly past data only
     const actual = values[i];
-    const predModel = predictNextWmaTrend(trainSlice);
-    const predNaive = trainSlice[trainSlice.length - 1];
+    const predModel = winningModel.fn(trainSlice);
+    const predNaive = predictNaive(trainSlice);
     modelAbsErr += Math.abs(actual - predModel);
     naiveAbsErr += Math.abs(actual - predNaive);
     actualValSum += actual;
@@ -140,18 +213,18 @@ export const computeDynoPredict = ({
   const modelWAPE = actualValSum > 0 ? Number(((modelAbsErr / actualValSum) * 100).toFixed(1)) : 0;
   const naiveWAPE = actualValSum > 0 ? Number(((naiveAbsErr / actualValSum) * 100).toFixed(1)) : 0;
 
-  // Residual standard deviation for ±1σ prediction interval
+  // Empirical residual standard deviation for ±1σ residual band (NOT a guaranteed confidence interval)
   const meanRes = residuals.reduce((s, r) => s + r, 0) / residuals.length;
   const variance = residuals.reduce((s, r) => s + (r - meanRes) ** 2, 0) / Math.max(1, residuals.length);
   const sigma = Math.round(Math.sqrt(variance));
 
-  // Generate forward horizon forecast
+  // Generate forward horizon forecast using the rolling-origin selected model
   const forecastSeries = [];
   const rolling = [...values];
   const lastDate = new Date(actualSeries[actualSeries.length - 1].date + 'T00:00:00Z');
 
   for (let h = 1; h <= horizonDays; h++) {
-    const pred = Math.round(predictNextWmaTrend(rolling));
+    const pred = Math.round(winningModel.fn(rolling));
     rolling.push(pred);
     const nextD = new Date(lastDate.getTime() + h * 86400000);
     forecastSeries.push({
@@ -201,15 +274,26 @@ export const computeDynoPredict = ({
     projected30DayRevenue,
     forecastTargetAchievementPct,
     sigma,
+    bandLabel: 'Empirical Residual Band (±1σ — not a guaranteed confidence interval)',
     confidenceLabel,
+    selectedModel: {
+      id: winningMeta.id,
+      label: winningMeta.label,
+      cvWAPE: winningMeta.cvWAPE,
+      cvMAE: winningMeta.cvMAE,
+    },
+    modelComparison,
     backtest: {
       trainDays: trainEnd,
       validationDays: valCount,
+      selectedModelId: winningMeta.id,
+      selectedModelLabel: winningMeta.label,
       modelMAE,
       naiveMAE,
       modelWAPE,
       naiveWAPE,
       beatsNaive: modelWAPE <= naiveWAPE,
+      validationMethodology: 'Rolling-origin selection strictly on training split; single untouched holdout evaluation',
     },
     actualSeries: actualSeries.slice(-14),
     forecastSeries,
@@ -217,9 +301,9 @@ export const computeDynoPredict = ({
     categoryProjections,
     stockoutProjections,
     assumptions: [
-      'Model: 7-day Weighted Moving Average + lightly damped 14-day OLS linear trend.',
-      'Walk-forward backtesting uses strictly past training observations (zero future-data leakage).',
-      'Prediction intervals reflect ±1σ historical validation residuals; external campaign shocks are not modeled.',
+      `Selected Model: ${winningMeta.label} (chosen via rolling-origin CV across ${modelComparison.length} lightweight candidate models on training split only).`,
+      'Single untouched holdout evaluation prevents future-data leakage and holdout overfitting.',
+      'Empirical residual bands (±1σ) reflect historical validation spread and are NOT guaranteed confidence intervals; external campaign shocks are not modeled.',
       'Advisory planning output only — zero automated purchasing or inventory edits.',
     ],
   };
