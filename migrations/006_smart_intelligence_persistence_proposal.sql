@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS public.intelligence_actions (
     title               TEXT NOT NULL,
     department          TEXT NOT NULL,
     priority            TEXT NOT NULL DEFAULT 'medium',
-    status              TEXT NOT NULL DEFAULT 'pending'
-                        CHECK (status IN ('pending', 'in_progress', 'approved', 'dismissed', 'completed')),
+    status              TEXT NOT NULL DEFAULT 'Open'
+                        CHECK (status IN ('Open', 'Acknowledged', 'In Progress', 'Resolved', 'Dismissed')),
     source_section      TEXT NOT NULL DEFAULT 'dashboard',
     source_alert_id     TEXT,
     reason              TEXT NOT NULL DEFAULT '',
