@@ -91,4 +91,14 @@
 --     Acquires pg_advisory_xact_lock(hashtext('dyno_inventory')), verifies chunk count &
 --     checksums, archives prior inventory chunks, activates new chunks atomically.
 --
--- All new tables must enable Admin/Service-Role Only RLS before production rollout.
+-- All new tables must enable Admin/Service-Role Only RLS before production rollout:
+-- ALTER TABLE public.dyno_staging_batches ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.dyno_staging_chunks ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.dyno_dataset_versions ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.dyno_reconciliation_history ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.dyno_operation_locks ENABLE ROW LEVEL SECURITY;
+-- CREATE POLICY "service_role_only_staging_batches" ON public.dyno_staging_batches FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_staging_chunks" ON public.dyno_staging_chunks FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_dataset_versions" ON public.dyno_dataset_versions FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_reco_history" ON public.dyno_reconciliation_history FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_op_locks" ON public.dyno_operation_locks FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');

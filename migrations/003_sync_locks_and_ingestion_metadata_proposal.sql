@@ -61,3 +61,6 @@
 -- ALTER TABLE public.sync_locks ENABLE ROW LEVEL SECURITY;
 -- ALTER TABLE public.sync_runs ENABLE ROW LEVEL SECURITY;
 -- ALTER TABLE public.upload_checksums ENABLE ROW LEVEL SECURITY;
+-- CREATE POLICY "service_role_only_sync_locks" ON public.sync_locks FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_sync_runs" ON public.sync_runs FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
+-- CREATE POLICY "service_role_only_upload_checksums" ON public.upload_checksums FOR ALL USING (auth.role() = 'service_role') WITH CHECK (auth.role() = 'service_role');
