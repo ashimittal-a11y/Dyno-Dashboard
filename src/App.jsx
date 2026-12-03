@@ -9824,7 +9824,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           fontSize: '0.85rem'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>Developed with ❤️ by</span>
+            <span>Developed by</span>
             <span style={{ 
               fontWeight: 700, 
               color: '#ffffff',
@@ -9832,10 +9832,10 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
               letterSpacing: '0.05em'
-            }}>MANAN</span>
+            }}>Engineers</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            <span>© 2026 Manan. All rights reserved.</span>
+            <span>© 2026 Purple United. All rights reserved.</span>
             <span style={{ opacity: 0.3 }}>|</span>
             <span style={{ 
               color: 'var(--accent-color)', 

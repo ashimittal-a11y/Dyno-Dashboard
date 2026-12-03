@@ -278,6 +278,17 @@ class TestMasterPrompt3ReleaseCandidate(unittest.TestCase):
         self.assertGreater(len(js_files), 5)
         print(f"[PASS] MP3-DIST-1: Compiled production dist/ bundle present ({len(js_files)} JS chunks)")
 
+    def test_13_footer_branding_correction(self):
+        app_txt = (ROOT / "src/App.jsx").read_text(encoding="utf-8")
+        self.assertIn("Developed by", app_txt)
+        self.assertIn(">Engineers</span>", app_txt)
+        self.assertIn("© 2026 Purple United. All rights reserved.", app_txt)
+        self.assertIn("Premium Business Analytics", app_txt)
+        self.assertNotIn("Developed with ❤️ by", app_txt)
+        self.assertNotIn(">MANAN</span>", app_txt)
+        self.assertNotIn("© 2026 Manan", app_txt)
+        print("[PASS] MP3-BRAND-1: Footer branding verified ('Developed by Engineers', '© 2026 Purple United. All rights reserved.', 'Premium Business Analytics', zero Manan branding)")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestMasterPrompt3ReleaseCandidate)

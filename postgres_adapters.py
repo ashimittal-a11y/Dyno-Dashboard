@@ -94,8 +94,9 @@ class PostgresSyncLeaseAdapter(_BasePostgresAdapter):
                     "SELECT public.dyno_release_sync_lease(%s, %s)",
                     (lock_name, owner_id),
                 )
+                row = cur.fetchone()
             conn.commit()
-            return True
+            return bool(row[0]) if row is not None else True
         except Exception:
             conn.rollback()
             raise

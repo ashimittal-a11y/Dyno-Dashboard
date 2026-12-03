@@ -16,5 +16,6 @@ DYNO 2.0 transforms the Purple United Kids e-commerce dashboard from a manual op
    - **Growth Intelligence:** Verified Marketplace/Category/Product growth with transparent disclosure of pending ad-spend, cohort, and competitor feeds.
 
 ## Current Release Status
-- **Local Verification:** **144 / 144 cumulative regression checks PASSED (0 failed)** across 8 reproducible test suites.
-- **Production Status:** **BLOCKED** pending mandatory staging PostgreSQL validation (`migrations/002`–`006`), real cross-instance distributed lock verification, production credential rotation, and management sign-off on disabled feature flags.
+- **Branding & UI:** Footer updated consistently across all sections (`Developed by Engineers` | `© 2026 Purple United. All rights reserved.` | `PREMIUM BUSINESS ANALYTICS`).
+- **Automated Verification:** **154 / 154 cumulative checks PASSED (0 failed)** — including **145 local checks** + **9 live PostgreSQL 17 staging integration checks** on isolated `dyno-v2-staging` (`migrations/002`–`006` executed & idempotency verified, real RLS across 18 tables, real cross-instance distributed sync locking, real Smart Intelligence persistence & optimistic locking, and real backup/rollback drill).
+- **Production Status:** **CONDITIONALLY READY** — all technical & staging database prerequisites are now satisfied; production deployment awaits mandatory administrative execution of **production credential rotation**, **production Supabase backup/snapshot**, **Supabase CA certificate for `verify-full` TLS**, and explicit **`YES, DEPLOY`** authorization.
