@@ -18,6 +18,12 @@ import { DynoSidebar } from './components/DynoSidebar.jsx';
 const FinanceSection = lazy(() => import('./finance/FinanceSection').then(m => ({ default: m.FinanceSection })));
 const UserManagementSection = lazy(() => import('./admin/UserManagementSection.jsx').then(m => ({ default: m.UserManagementSection })));
 const SafeReconciliationPreview = lazy(() => import('./reco/SafeReconciliationPreview.jsx').then(m => ({ default: m.SafeReconciliationPreview })));
+const ExecutiveDashboardPanel = lazy(() => import('./components/ExecutiveDashboardPanel.jsx').then(m => ({ default: m.ExecutiveDashboardPanel })));
+const MerchandisingIntelligencePanel = lazy(() => import('./components/MerchandisingIntelligencePanel.jsx').then(m => ({ default: m.MerchandisingIntelligencePanel })));
+const Product360Panel = lazy(() => import('./components/Product360Panel.jsx').then(m => ({ default: m.Product360Panel })));
+const SalesHistoricalPanel = lazy(() => import('./components/SalesHistoricalPanel.jsx').then(m => ({ default: m.SalesHistoricalPanel })));
+const BusinessPlanningPanel = lazy(() => import('./components/BusinessPlanningPanel.jsx').then(m => ({ default: m.BusinessPlanningPanel })));
+import { exportDyno2IntelligentReport } from './sales/intelligentReportsExport.js';
 import {
   ADMIN_EMAIL,
   CACHE_USER_KEY,
@@ -7105,6 +7111,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           </div>
         ) : activePage === 'inventory' ? (
           <div className="dashboard-content">
+            <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Merchandising Intelligence...</div>}>
+              <MerchandisingIntelligencePanel
+                salesData={data}
+                inventoryMap={latestInventoryData.map}
+                liveDatesMap={skuLiveDatesMap}
+                drrRange={selectedDrrRange}
+              />
+            </Suspense>
             {/* Top Metrics Row */}
             <div style={{
               display: 'grid',
@@ -7924,6 +7938,15 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'product_level' && (
               <div className="product-search-section">
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Product 360°...</div>}>
+                  <Product360Panel
+                    salesData={filteredData}
+                    returnData={filteredReturnData}
+                    inventoryMap={latestInventoryData.map}
+                    liveDatesMap={skuLiveDatesMap}
+                    drrRange={selectedDrrRange}
+                  />
+                </Suspense>
                 <div className="card" style={{ marginBottom: '2rem' }}>
                   <div className="card-header">
                     <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -8221,6 +8244,16 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'dashboard' && (
               <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Executive Intelligence...</div>}>
+                  <ExecutiveDashboardPanel
+                    salesData={filteredData}
+                    returnData={filteredReturnData}
+                    cancellationData={filteredCancellationData}
+                    fy25SalesData={prevFilteredData}
+                    goals={GOALS}
+                    lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+                  />
+                </Suspense>
                 {/* Top Metrics */}
                 <div className="dashboard-grid">
                   <div className="card metric-card">
@@ -8991,7 +9024,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
 
             {activePage === 'trends' && chartsData && (
-              <div className="chart-grid">
+              <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Sales &amp; Historical Intelligence...</div>}>
+                  <SalesHistoricalPanel
+                    salesData={filteredData}
+                    fy25SalesData={prevFilteredData}
+                  />
+                </Suspense>
+                <div className="chart-grid">
                 {/* Main Trend Chart */}
                 <div className="card full-width-chart">
                   <div className="card-header">
@@ -9036,9 +9076,35 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   </div>
                 </div>
               </div>
+              </>
             )}
             {activePage === 'intelli_report' && (
               <div className="dashboard-content">
+                <div className="card" style={{ marginBottom: '1.5rem', padding: '1.25rem 1.5rem', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', border: '1px solid rgba(186, 84, 245, 0.35)' }}>
+                  <div>
+                    <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#ba54f5', fontWeight: 700 }}>DYNO 2.0 · Stage 10 Intelligent Report Pack</div>
+                    <h3 style={{ margin: '0.2rem 0 0 0', color: '#fff', fontSize: '1.05rem' }}>Executive, Marketplace, Inventory, Product, Returns &amp; Target Workbook (.xlsx)</h3>
+                    <p style={{ margin: '0.2rem 0 0 0', color: '#94a3b8', fontSize: '0.82rem' }}>
+                      Includes validated multi-sheet intelligence ({hasSectionAccess('finance') ? 'Finance Summary authorized' : 'Finance Summary excluded per role permissions'}). Local download only — zero live emails.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="upload-btn"
+                    onClick={() => exportDyno2IntelligentReport({
+                      salesData: filteredData,
+                      returnData: filteredReturnData,
+                      cancellationData: filteredCancellationData,
+                      inventoryMap: latestInventoryData.map,
+                      liveDatesMap: skuLiveDatesMap,
+                      goals: GOALS,
+                      canViewFinance: hasSectionAccess('finance'),
+                    })}
+                  >
+                    <FileSpreadsheet size={16} style={{ marginRight: '0.4rem' }} />
+                    Download DYNO 2.0 Report Pack
+                  </button>
+                </div>
                 <div className="card" style={{ marginBottom: '2rem', padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <div style={{ padding: '0.75rem', background: 'rgba(186, 84, 245, 0.1)', borderRadius: '12px', color: 'var(--accent-color)' }}>
@@ -9473,6 +9539,13 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'goals' && (
               <div className="dashboard-content">
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Business Planning...</div>}>
+                  <BusinessPlanningPanel
+                    salesData={data}
+                    goals={GOALS}
+                    selectedMonth={selectedMonth}
+                  />
+                </Suspense>
                 <div className="card" style={{ marginBottom: '2rem', textAlign: 'center', padding: '2rem' }}>
                   <h2 style={{ marginBottom: '0.5rem', color: 'var(--text-primary)' }}>Target vs Achievement For FY 2026-2027</h2>
                   <p style={{ color: 'var(--text-secondary)' }}>

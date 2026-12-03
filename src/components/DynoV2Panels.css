@@ -1,0 +1,227 @@
+/* DYNO 2.0 Shared Dark-Purple BI Intelligence Panel Styles */
+
+.dyno2-panel {
+  margin-top: 1.5rem;
+  margin-bottom: 1.5rem;
+  background: linear-gradient(145deg, rgba(39, 41, 61, 0.96), rgba(30, 30, 47, 0.98));
+  border: 1px solid rgba(186, 84, 245, 0.28);
+  border-radius: 16px;
+  padding: 1.4rem 1.5rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  color: #f8fafc;
+}
+
+.dyno2-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.15rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dyno2-eyebrow {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: #ba54f5;
+  font-weight: 700;
+}
+
+.dyno2-title {
+  margin: 0.15rem 0 0 0;
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.dyno2-subtitle {
+  margin: 0.2rem 0 0 0;
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+
+.dyno2-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.95rem;
+  margin-bottom: 1.15rem;
+}
+
+.dyno2-kpi-card {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 0.95rem 1.05rem;
+  transition: border-color 0.2s ease, transform 0.18s ease;
+}
+
+.dyno2-kpi-card.clickable {
+  cursor: pointer;
+}
+
+.dyno2-kpi-card.clickable:hover {
+  border-color: rgba(186, 84, 245, 0.55);
+  transform: translateY(-2px);
+}
+
+.dyno2-kpi-label {
+  font-size: 0.71rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.dyno2-kpi-value {
+  font-size: 1.4rem;
+  font-weight: 800;
+  color: #ffffff;
+  margin: 0.28rem 0 0.2rem 0;
+}
+
+.dyno2-kpi-sub {
+  font-size: 0.77rem;
+  color: #cbd5e1;
+}
+
+.dyno2-pos { color: #00f2c4; font-weight: 700; }
+.dyno2-neg { color: #ff8d72; font-weight: 700; }
+.dyno2-warn { color: #fcd34d; font-weight: 700; }
+
+.dyno2-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.26rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  background: rgba(186, 84, 245, 0.14);
+  border: 1px solid rgba(186, 84, 245, 0.35);
+  color: #e9d5ff;
+}
+
+.dyno2-pill.teal {
+  background: rgba(0, 242, 196, 0.12);
+  border-color: rgba(0, 242, 196, 0.35);
+  color: #00f2c4;
+}
+
+.dyno2-pill.amber {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+
+.dyno2-pill.red {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.dyno2-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1rem;
+}
+
+.dyno2-box {
+  background: rgba(15, 16, 28, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 0.95rem 1.05rem;
+  overflow-x: auto;
+}
+
+.dyno2-box h4 {
+  margin: 0 0 0.65rem 0;
+  font-size: 0.88rem;
+  color: #e2d9fc;
+  font-weight: 700;
+}
+
+.dyno2-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.dyno2-table th {
+  text-align: left;
+  color: #94a3b8;
+  font-weight: 600;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.dyno2-table td {
+  padding: 0.48rem 0.5rem;
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.dyno2-toggle-group {
+  display: inline-flex;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 0.18rem;
+  gap: 0.2rem;
+}
+
+.dyno2-toggle-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.32rem 0.7rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.dyno2-toggle-btn.active {
+  background: linear-gradient(135deg, #ba54f5 0%, #8965e0 100%);
+  color: #ffffff;
+}
+
+.dyno2-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin-top: 0.45rem;
+}
+
+.dyno2-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ba54f5 0%, #00f2c4 100%);
+}
+
+.dyno2-input {
+  background: rgba(15, 16, 28, 0.75);
+  border: 1px solid rgba(186, 84, 245, 0.32);
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 0.48rem 0.75rem;
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.dyno2-btn {
+  background: linear-gradient(135deg, #ba54f5 0%, #8965e0 100%);
+  border: none;
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 0.48rem 0.9rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
