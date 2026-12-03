@@ -1,0 +1,72 @@
+.dyno-v2-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-bottom: 1rem;
+}
+
+.dyno-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.dyno-nav-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.45rem 0.65rem 0.25rem;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.dyno-nav-group-header:hover {
+  color: #ffffff;
+}
+
+.dyno-nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.dyno-v2-nav-item {
+  font-size: 0.87rem;
+  padding: 0.58rem 0.78rem;
+  border-radius: 10px;
+  transition: background 0.18s ease, transform 0.15s ease;
+}
+
+.dyno-v2-nav-item.reserved {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: rgba(255, 255, 255, 0.42);
+  cursor: not-allowed;
+  user-select: none;
+}
+
+.dyno-reserved-pill {
+  margin-left: auto;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0.12rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.dyno-nav-group-reserved {
+  margin-top: 0.25rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+}

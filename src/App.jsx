@@ -13,6 +13,7 @@ import { ensureItemDirectoryLoaded, updateItemDirectoryEntry, lookupItem, deduce
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
 import { ForcePasswordChangeModal } from './auth/ForcePasswordChangeModal.jsx';
+import { DynoSidebar } from './components/DynoSidebar.jsx';
 
 const FinanceSection = lazy(() => import('./finance/FinanceSection').then(m => ({ default: m.FinanceSection })));
 const UserManagementSection = lazy(() => import('./admin/UserManagementSection.jsx').then(m => ({ default: m.UserManagementSection })));
@@ -5643,87 +5644,26 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               <Menu size={24} />
             </button>
           </div>
-          <nav className={`nav-menu ${isMobileMenuOpen ? 'open' : ''}`}>
-            {hasSectionAccess('dashboard') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'dashboard' ? 'active' : ''}`} onClick={() => { navigateToSection('dashboard'); setIsMobileMenuOpen(false); }}>
-                <Home size={20} />
-                <span>Dashboard</span>
-              </div>
-            )}
-            {hasSectionAccess('finance') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'finance' ? 'active' : ''}`} onClick={() => { navigateToSection('finance'); setIsMobileMenuOpen(false); }}>
-                <DollarSign size={20} />
-                <span>Finance</span>
-              </div>
-            )}
-            {hasSectionAccess('trends') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'trends' ? 'active' : ''}`} onClick={() => { navigateToSection('trends'); setIsMobileMenuOpen(false); }}>
-                <BarChart2 size={20} />
-                <span>Trends</span>
-              </div>
-            )}
-            {hasSectionAccess('insights') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'insights' ? 'active' : ''}`} onClick={() => { navigateToSection('insights'); setIsMobileMenuOpen(false); }}>
-                <Star size={20} />
-                <span>Insights</span>
-              </div>
-            )}
-            {hasSectionAccess('inventory') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'inventory' ? 'active' : ''}`} onClick={() => { navigateToSection('inventory'); setIsMobileMenuOpen(false); }}>
-                <Package size={20} />
-                <span>Merchandising Corner</span>
-              </div>
-            )}
-            {hasSectionAccess('product_level') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'product_level' ? 'active' : ''}`} onClick={() => { navigateToSection('product_level'); setIsMobileMenuOpen(false); }}>
-                <Layers size={20} />
-                <span>Product Level</span>
-              </div>
-            )}
-            {hasSectionAccess('goals') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'goals' ? 'active' : ''}`} onClick={() => { navigateToSection('goals'); setIsMobileMenuOpen(false); }}>
-                <Target size={20} />
-                <span>Target & Goals</span>
-              </div>
-            )}
-            {hasSectionAccess('previous_years') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'previous_years' ? 'active' : ''}`} onClick={() => { navigateToSection('previous_years'); setIsMobileMenuOpen(false); }}>
-                <Database size={20} />
-                <span>Previous Years</span>
-              </div>
-            )}
-            {hasSectionAccess('intelli_report') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'intelli_report' ? 'active' : ''}`} onClick={() => { navigateToSection('intelli_report'); setIsMobileMenuOpen(false); }}>
-                <Cpu size={20} />
-                <span>Get Report</span>
-              </div>
-            )}
-            {canOperate && (
-              <>
-                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'raw_files' ? 'active' : ''}`} onClick={() => { navigateToSection('raw_files'); setIsMobileMenuOpen(false); }}>
-                  <FileText size={20} />
-                  <span>Raw Files</span>
-                </div>
-                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'reco' ? 'active' : ''}`} onClick={() => { navigateToSection('reco'); setIsMobileMenuOpen(false); }}>
-                  <RefreshCw size={20} />
-                  <span>Reco Section</span>
-                </div>
-              </>
-            )}
-            {userRole === 'admin' && (
-              <div className={`nav-item ${activePage === 'user_management' ? 'active' : ''}`} onClick={() => { navigateToSection('user_management'); setIsMobileMenuOpen(false); }}>
-                <Users size={20} />
-                <span>User Management</span>
-              </div>
-            )}
-            
+          <div className={`nav-menu ${isMobileMenuOpen ? 'open' : ''}`}>
+            <DynoSidebar
+              activePage={activePage}
+              isCurrentViewDenied={isCurrentViewDenied}
+              hasSectionAccess={hasSectionAccess}
+              canOperate={canOperate}
+              userRole={userRole}
+              isMobileMenuOpen={isMobileMenuOpen}
+              onNavigate={(page) => {
+                navigateToSection(page);
+                setIsMobileMenuOpen(false);
+              }}
+            />
             <div className="mobile-only-logout">
               <button className="sidebar-logout" onClick={handleLogout} style={{ marginTop: '1rem' }}>
                 <LogOut size={16} />
                 <span>Logout ({userRole === 'admin' ? 'Admin' : userRole === 'editor' ? 'Editor' : 'Reader'})</span>
               </button>
             </div>
-          </nav>
+          </div>
         </div>
         <div className="sidebar-bottom desktop-only-logout">
           <button className="sidebar-logout" onClick={handleLogout}>
