@@ -301,7 +301,8 @@ class PostgresIntelligenceStore:
         if not self.dsn:
             raise RuntimeError("DATABASE_URL is required for PostgresIntelligenceStore.")
         import psycopg2
-        return psycopg2.connect(self.dsn)
+        from postgres_adapters import resolve_pg_ssl_kwargs
+        return psycopg2.connect(self.dsn, **resolve_pg_ssl_kwargs())
 
     def update_action_status(
         self,

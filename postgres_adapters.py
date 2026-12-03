@@ -17,14 +17,51 @@ SAFETY & ISOLATION:
 
 import json
 import os
+import tempfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 try:
     import psycopg2
     import psycopg2.extras
 except ImportError:  # pragma: no cover
     psycopg2 = None
+
+_CACHED_CA_FILE = None
+
+
+def resolve_pg_ssl_kwargs():
+    """
+    Build strict PostgreSQL TLS connection kwargs:
+    - If DYNO_PG_SSLROOTCERT (file path), DYNO_PG_SSLROOTCERT_PEM (inline PEM env var
+      for Railway), or certs/supabase-ca.crt exists -> enforces sslmode='verify-full'
+      with certificate chain AND hostname validation.
+    - Otherwise enforces sslmode='require' (never 'disable' or 'allow').
+    """
+    global _CACHED_CA_FILE
+    ca_path = os.environ.get("DYNO_PG_SSLROOTCERT", "").strip()
+    if not ca_path:
+        pem_inline = os.environ.get("DYNO_PG_SSLROOTCERT_PEM", "").strip()
+        if pem_inline:
+            if not _CACHED_CA_FILE or not os.path.exists(_CACHED_CA_FILE):
+                fd, tmp_path = tempfile.mkstemp(prefix="dyno_pg_ca_", suffix=".crt")
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(pem_inline.replace("\\n", "\n"))
+                _CACHED_CA_FILE = tmp_path
+            ca_path = _CACHED_CA_FILE
+    if not ca_path:
+        default_ca = Path(__file__).resolve().parent / "certs" / "supabase-ca.crt"
+        if default_ca.exists():
+            ca_path = str(default_ca)
+
+    requested_mode = os.environ.get("DYNO_PG_SSLMODE", "").strip().lower()
+    if requested_mode in ("disable", "allow", "prefer"):
+        raise ValueError(f"Insecure DYNO_PG_SSLMODE='{requested_mode}' is forbidden.")
+
+    if ca_path:
+        return {"sslmode": requested_mode or "verify-full", "sslrootcert": ca_path}
+    return {"sslmode": requested_mode or "require"}
 
 
 def _utc_iso():
@@ -56,7 +93,8 @@ class _BasePostgresAdapter:
             raise RuntimeError("psycopg2 is required for PostgreSQL connections.")
         if not self._dsn:
             raise RuntimeError("PostgreSQL DSN is not configured (set DATABASE_URL or SUPABASE_DB_URL).")
-        conn = psycopg2.connect(self._dsn, sslmode="require")
+        ssl_kwargs = resolve_pg_ssl_kwargs()
+        conn = psycopg2.connect(self._dsn, **ssl_kwargs)
         conn.autocommit = False
         return conn
 
