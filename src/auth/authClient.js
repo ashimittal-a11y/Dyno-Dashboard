@@ -33,6 +33,14 @@ export const DASHBOARD_SECTIONS = [
   { key: 'intelli_report', label: 'Get Report', slug: '/get-report', description: 'Generate & download reports for authorized sections' },
 ];
 
+export const SMART_INTELLIGENCE_SECTIONS = [
+  { key: 'dyno_pulse', label: 'Dyno Pulse', slug: '/dyno-pulse', description: 'Business health monitoring (default-deny for Readers unless explicitly authorized)' },
+  { key: 'dyno_radar', label: 'Dyno Radar', slug: '/dyno-radar', description: '6-sector risk and opportunity detection (default-deny for Readers)' },
+  { key: 'dyno_actions', label: 'Dyno Actions', slug: '/dyno-actions', description: 'Advisory decision queue (read-only for Readers; default-deny)' },
+  { key: 'dyno_predict', label: 'Dyno Predict', slug: '/dyno-predict', description: 'Backtested forecasting & What-If simulator (default-deny for Readers)' },
+  { key: 'dyno_ai', label: 'Dyno AI', slug: '/dyno-ai', description: 'Deterministic grounded business assistant (default-deny for Readers)' },
+];
+
 export const ADMIN_ONLY_SECTIONS = [
   { key: 'raw_files', label: 'Raw Files', slug: '/raw-files' },
   { key: 'reco', label: 'Reco Section', slug: '/reco' },
@@ -41,6 +49,7 @@ export const ADMIN_ONLY_SECTIONS = [
 
 export const ALL_SECTION_SLUGS = {
   ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
+  ...Object.fromEntries(SMART_INTELLIGENCE_SECTIONS.map((s) => [s.key, s.slug])),
   ...Object.fromEntries(ADMIN_ONLY_SECTIONS.map((s) => [s.key, s.slug])),
 };
 

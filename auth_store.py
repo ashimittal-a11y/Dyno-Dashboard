@@ -109,9 +109,20 @@ VALID_SECTIONS = (
 )
 VALID_SECTION_SET = frozenset(VALID_SECTIONS)
 
+# Optional DYNO 2.0 Smart Intelligence sections (default-deny for Readers unless explicitly authorized;
+# granting an intelligence module NEVER expands underlying operational data categories)
+OPTIONAL_INTELLIGENCE_SECTIONS = (
+    "dyno_pulse",
+    "dyno_radar",
+    "dyno_actions",
+    "dyno_predict",
+    "dyno_ai",
+)
+ALL_ASSIGNABLE_SECTIONS = VALID_SECTIONS + OPTIONAL_INTELLIGENCE_SECTIONS
+
 # Strict least-privilege mapping from dashboard section -> uploaded_files categories
-# Note: 'intelli_report' intentionally grants NO extra raw data categories on its own so
-# report permissions can never expose data from sections the reader is not authorized to view.
+# Note: 'intelli_report' and 'dyno_*' intelligence sections intentionally grant NO extra raw data
+# categories on their own so permissions can never expose data from unauthorized operational sections.
 SECTION_DATA_CATEGORIES = {
     "dashboard": frozenset({"sales_current", "returns", "inventory"}),
     "finance": frozenset({"sales_current", "returns", "cancellations"}),
@@ -122,6 +133,11 @@ SECTION_DATA_CATEGORIES = {
     "goals": frozenset({"sales_current"}),
     "previous_years": frozenset({"sales_fy25", "inventory"}),
     "intelli_report": frozenset(),
+    "dyno_pulse": frozenset(),
+    "dyno_radar": frozenset(),
+    "dyno_actions": frozenset(),
+    "dyno_predict": frozenset(),
+    "dyno_ai": frozenset(),
 }
 
 SESSION_TTL_HOURS = int(os.environ.get("DYNO_SESSION_TTL_HOURS", "24"))
@@ -197,7 +213,7 @@ def sanitize_sections(sections):
     if not isinstance(sections, (list, tuple, set)):
         return []
     incoming = {str(s).strip() for s in sections if isinstance(s, str)}
-    return [s for s in VALID_SECTIONS if s in incoming]
+    return [s for s in ALL_ASSIGNABLE_SECTIONS if s in incoming]
 
 
 def sanitize_audit_details(details):

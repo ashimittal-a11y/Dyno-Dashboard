@@ -75,6 +75,15 @@ export const DynoSidebar = ({
       ],
     },
     {
+      key: 'smart',
+      title: 'SMART INTELLIGENCE',
+      isSmart: true,
+      items: SMART_INTELLIGENCE_ITEMS.map((item) => ({
+        ...item,
+        visible: hasSectionAccess(item.page),
+      })),
+    },
+    {
       key: 'system',
       title: 'SYSTEM & MANAGEMENT',
       items: [
@@ -93,14 +102,20 @@ export const DynoSidebar = ({
         if (visibleItems.length === 0) return null;
         const isCollapsed = Boolean(collapsedGroups[grp.key]);
         return (
-          <div className="dyno-nav-group" key={grp.key}>
+          <div className={`dyno-nav-group ${grp.isSmart ? 'dyno-nav-group-reserved' : ''}`} key={grp.key}>
             <button
               type="button"
               className="dyno-nav-group-header"
               onClick={() => toggleGroup(grp.key)}
               aria-expanded={!isCollapsed}
             >
-              <span>{grp.title}</span>
+              {grp.isSmart ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <Sparkles size={12} /> {grp.title}
+                </span>
+              ) : (
+                <span>{grp.title}</span>
+              )}
               {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             </button>
             {!isCollapsed && (
@@ -124,41 +139,6 @@ export const DynoSidebar = ({
           </div>
         );
       })}
-
-      {/* DYNO 2.0 Master Prompt 2 — Active Smart Intelligence Group */}
-      {hasSectionAccess('dyno_pulse') && (
-        <div className="dyno-nav-group dyno-nav-group-reserved">
-          <button
-            type="button"
-            className="dyno-nav-group-header"
-            onClick={() => toggleGroup('smart')}
-            aria-expanded={!collapsedGroups.smart}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-              <Sparkles size={12} /> SMART INTELLIGENCE
-            </span>
-            {collapsedGroups.smart ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-          </button>
-          {!collapsedGroups.smart && (
-            <div className="dyno-nav-group-items">
-              {SMART_INTELLIGENCE_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = !isCurrentViewDenied && activePage === item.page;
-                return (
-                  <div
-                    key={item.page}
-                    className={`nav-item dyno-v2-nav-item ${isActive ? 'active' : ''}`}
-                    onClick={() => onNavigate(item.page)}
-                  >
-                    <Icon size={18} />
-                    <span>{item.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
     </nav>
   );
 };

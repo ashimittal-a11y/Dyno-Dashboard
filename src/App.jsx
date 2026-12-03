@@ -637,7 +637,7 @@ function App() {
       return false;
     }
     if (SMART_INTELLIGENCE_KEYS.includes(sectionKey)) {
-      return Array.isArray(userPermissions) && userPermissions.includes('dashboard');
+      return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
     }
     return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
   };
@@ -1205,7 +1205,7 @@ Dyno Dashboard Auto-Mail`
         setAccessDeniedSection('user_management');
         return;
       }
-      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, 'raw_files', 'reco']);
+      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, ...SMART_INTELLIGENCE_KEYS, 'raw_files', 'reco']);
       const targetPage = (urlPage && editorAllowed.has(urlPage)) ? urlPage : 'dashboard';
       setAccessDeniedSection(null);
       setActivePage(targetPage);
