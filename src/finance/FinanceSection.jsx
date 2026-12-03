@@ -25,6 +25,7 @@ import {
   clearCancellations 
 } from './cancellationStorage';
 import { supabase } from '../supabaseClient';
+import { editorInsertFile, editorDeleteFilesByPrefix, getSavedReaderSession } from '../auth/authClient.js';
 import { calculateFinanceMetrics } from './financeMetrics.js';
 import { 
   FINANCE_CHANNEL_RULES,
@@ -172,16 +173,20 @@ export const FinanceSection = ({
     });
   }, [activeChannelKey, activeRuleMonth, salesData, metrics, financeRules]);
 
-  // Open Edit Rates modal with current values
+  const canEditFinance = userRole === 'admin' || userRole === 'editor';
+
+  // Open Edit Rates modal with current values (Admin or Editor only)
   const handleOpenRatesModal = () => {
+    if (!canEditFinance) return;
     setEditRulesDraft(JSON.parse(JSON.stringify(financeRules)));
     setActiveEditMonth(activeRuleMonth);
     setRatesSaveSuccess(false);
     setIsRatesModalOpen(true);
   };
 
-  // Save updated rates from modal
+  // Save updated rates from modal (Admin or Editor only)
   const handleSaveRates = () => {
+    if (!canEditFinance) return;
     saveFinanceRules(editRulesDraft);
     setFinanceRules(editRulesDraft);
     setRatesSaveSuccess(true);
@@ -191,16 +196,18 @@ export const FinanceSection = ({
     }, 800);
   };
 
-  // Reset rates to factory defaults from Finance Sheet.xlsx
+  // Reset rates to factory defaults from Finance Sheet.xlsx (Admin or Editor only)
   const handleResetRates = () => {
+    if (!canEditFinance) return;
     const defaults = resetFinanceRules();
     setFinanceRules(defaults);
     setEditRulesDraft(defaults);
     setRatesSaveSuccess(true);
   };
 
-  // Handle cancellation file upload
+  // Handle cancellation file upload (Admin or Editor only)
   const handleFileUpload = async (e) => {
+    if (!canEditFinance) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -218,13 +225,36 @@ export const FinanceSection = ({
       // Persist to Supabase uploaded_files table in chunks of 1000 records
       let dbSaved = false;
       try {
-        if (supabase) {
-          const targetMonth = res.month || (primaryMonth !== 'All Months' ? primaryMonth : 'October');
-          const targetYear = res.year || selectedFY;
-          const partSize = 1000;
-          const numParts = Math.max(1, Math.ceil(res.rows.length / partSize));
+        const targetMonth = res.month || (primaryMonth !== 'All Months' ? primaryMonth : 'October');
+        const targetYear = res.year || selectedFY;
+        const partSize = 1000;
+        const numParts = Math.max(1, Math.ceil(res.rows.length / partSize));
+        const editorToken = userRole === 'editor' ? getSavedReaderSession()?.token : null;
 
-          // 1. Remove existing files for this month and year to prevent duplicates
+        if (editorToken) {
+          // Editor path: backend-authorized write API (strictly verified server-side)
+          await editorDeleteFilesByPrefix(`[CANCELLATION] ${targetMonth} ${targetYear}`, editorToken);
+          for (let i = 0; i < numParts; i++) {
+            const partRows = res.rows.slice(i * partSize, (i + 1) * partSize);
+            const partName = numParts > 1
+              ? `[CANCELLATION] ${targetMonth} ${targetYear} (Part ${i + 1}/${numParts})`
+              : `[CANCELLATION] ${targetMonth} ${targetYear}`;
+            await editorInsertFile({
+              name: partName,
+              upload_date: new Date().toISOString(),
+              record_count: partRows.length,
+              data: partRows
+            }, editorToken);
+            if (i < numParts - 1) {
+              await new Promise(r => setTimeout(r, 200));
+            }
+          }
+          dbSaved = true;
+          if (typeof onCancellationUpload === 'function') {
+            onCancellationUpload();
+          }
+        } else if (supabase) {
+          // Admin path: direct Supabase persistence (preserved unchanged)
           const { data: existingFiles } = await supabase
             .from('uploaded_files')
             .select('id, name')
@@ -236,7 +266,6 @@ export const FinanceSection = ({
             }
           }
 
-          // 2. Insert new chunked files
           for (let i = 0; i < numParts; i++) {
             const partRows = res.rows.slice(i * partSize, (i + 1) * partSize);
             const partName = numParts > 1
@@ -286,10 +315,17 @@ export const FinanceSection = ({
   };
 
   const handleResetCancellations = async () => {
+    if (!canEditFinance) return;
     const targetMonth = primaryMonth !== 'All Months' ? primaryMonth : 'July';
     clearCancellations(targetMonth, selectedFY);
     try {
-      if (supabase) {
+      const editorToken = userRole === 'editor' ? getSavedReaderSession()?.token : null;
+      if (editorToken) {
+        await editorDeleteFilesByPrefix(`[CANCELLATION] ${targetMonth} ${selectedFY}`, editorToken);
+        if (typeof onCancellationUpload === 'function') {
+          onCancellationUpload();
+        }
+      } else if (supabase) {
         const { data: existingFiles } = await supabase
           .from('uploaded_files')
           .select('id, name')
@@ -321,13 +357,13 @@ export const FinanceSection = ({
 
   return (
     <div className="finance-container">
-      {/* Top Action Row: Admin Upload Button */}
-      {userRole === 'admin' && (
+      {/* Top Action Row: Admin / Editor Upload Button */}
+      {canEditFinance && (
         <div className="finance-admin-bar">
           <button 
             className="finance-action-btn"
             onClick={() => setIsModalOpen(true)}
-            title="Admin: Upload monthly cancelled orders spreadsheet"
+            title="Upload monthly cancelled orders spreadsheet"
           >
             <UploadCloud size={16} />
             Upload Cancellations
@@ -506,8 +542,8 @@ export const FinanceSection = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            {/* Admin: Edit Rules Modal Trigger */}
-            {userRole === 'admin' && (
+            {/* Admin / Editor: Edit Rules Modal Trigger */}
+            {canEditFinance && (
               <button 
                 className="marketing-edit-btn"
                 onClick={handleOpenRatesModal}
@@ -782,8 +818,8 @@ export const FinanceSection = ({
         </div>
       </div>
 
-      {/* Admin Edit Rules Modal */}
-      {isRatesModalOpen && (
+      {/* Admin / Editor Edit Rules Modal */}
+      {canEditFinance && isRatesModalOpen && (
         <div className="modal-overlay" onClick={() => setIsRatesModalOpen(false)}>
           <div className="modal-card" style={{ maxWidth: '780px' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -987,8 +1023,8 @@ export const FinanceSection = ({
         </div>
       )}
 
-      {/* Admin Upload Cancellation Modal */}
-      {isModalOpen && (
+      {/* Admin / Editor Upload Cancellation Modal */}
+      {canEditFinance && isModalOpen && (
         <div className="modal-overlay" onClick={() => setIsModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">

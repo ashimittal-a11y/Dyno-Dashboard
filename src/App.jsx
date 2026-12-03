@@ -6,12 +6,33 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   LineChart, Line, PieChart, Pie, Cell, Sector
 } from 'recharts';
-import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet } from 'lucide-react';
+import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
-import { getCachedFiles, saveFilesToCache, pruneOldCache } from './sync/dbCache.js';
+import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
+import { UserManagementSection } from './admin/UserManagementSection.jsx';
+import { ForcePasswordChangeModal } from './auth/ForcePasswordChangeModal.jsx';
+import {
+  ADMIN_EMAIL,
+  CACHE_USER_KEY,
+  DASHBOARD_SECTIONS,
+  getPageKeyFromPath,
+  getPathForPageKey,
+  getSavedReaderSession,
+  saveReaderSession,
+  getActiveBearerToken,
+  getFreshBearerToken,
+  loginReader,
+  fetchCurrentAuthProfile,
+  logoutBackendSession,
+  fetchReaderFilesMetadata,
+  fetchReaderFilesBatch,
+  editorInsertFile,
+  editorDeleteFile,
+  editorDeleteFilesByPrefix
+} from './auth/authClient.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
   return (
@@ -482,8 +503,10 @@ const getTierStyle = (tier) => {
 
 // Determine role from email — only the admin email gets admin access
 const getRoleFromEmail = (email) => {
-  return email === 'manannegi17@gmail.com' ? 'admin' : 'user';
+  return (email || '').trim().toLowerCase() === ADMIN_EMAIL ? 'admin' : 'reader';
 };
+
+const ALL_DASHBOARD_SECTION_KEYS = DASHBOARD_SECTIONS.map((s) => s.key);
 
 function App() {
   const [isMobile, setIsMobile] = useState(false);
@@ -498,18 +521,64 @@ function App() {
   }, []);
 
   const [session, setSession] = useState(() => {
-    const saved = localStorage.getItem('dyno_session');
-    return saved ? JSON.parse(saved) : null;
-  });
-  const [userRole, setUserRole] = useState(() => {
+    const readerSaved = getSavedReaderSession();
+    if (readerSaved && readerSaved.token && readerSaved.user) {
+      return { isReader: true, token: readerSaved.token, user: readerSaved.user };
+    }
     const saved = localStorage.getItem('dyno_session');
     if (saved) {
-      const parsed = JSON.parse(saved);
-      return getRoleFromEmail(parsed.user?.email || '');
+      try {
+        return JSON.parse(saved);
+      } catch {
+        localStorage.removeItem('dyno_session');
+      }
     }
-    return 'user';
+    return null;
   });
-  
+  const [userRole, setUserRole] = useState(() => {
+    const readerSaved = getSavedReaderSession();
+    if (readerSaved && readerSaved.token) {
+      return readerSaved.user?.role === 'editor' ? 'editor' : 'reader';
+    }
+    const saved = localStorage.getItem('dyno_session');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        return getRoleFromEmail(parsed.user?.email || '');
+      } catch {
+        return 'reader';
+      }
+    }
+    return 'reader';
+  });
+  const [userPermissions, setUserPermissions] = useState(() => {
+    const readerSaved = getSavedReaderSession();
+    if (readerSaved && readerSaved.token) {
+      return []; // Strictly default-deny until verified live with backend /api/auth/me
+    }
+    const saved = localStorage.getItem('dyno_session');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (getRoleFromEmail(parsed.user?.email || '') === 'admin') {
+          return ALL_DASHBOARD_SECTION_KEYS;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [];
+  });
+  const [authProfile, setAuthProfile] = useState(() => {
+    const readerSaved = getSavedReaderSession();
+    if (readerSaved && readerSaved.user) return readerSaved.user;
+    return null;
+  });
+  const [isAuthVerifying, setIsAuthVerifying] = useState(() => {
+    const readerSaved = getSavedReaderSession();
+    return !!(readerSaved && readerSaved.token);
+  });
+  const [accessDeniedSection, setAccessDeniedSection] = useState(null);
 
   const [loginRole, setLoginRole] = useState('user'); // 'admin' or 'user'
   const [authEmail, setAuthEmail] = useState('');
@@ -522,7 +591,119 @@ function App() {
   // App State
   const [uploadedFiles, setUploadedFiles] = useState([]);
   const [insightType, setInsightType] = useState('revenue');
-  const [activePage, setActivePage] = useState('dashboard');
+  const [activePage, setActivePage] = useState(() => {
+    const fromUrl = typeof window !== 'undefined' ? getPageKeyFromPath(window.location.pathname) : null;
+    return fromUrl || 'dashboard';
+  });
+
+  // Operational access helper: Administrator and Full Access (Editor) can perform operational dashboard tasks
+  // Administrator-only actions (User Management) strictly require userRole === 'admin'
+  const canOperate = userRole === 'admin' || userRole === 'editor';
+
+  // Strict permission check helper (default-deny for readers; full operational for editor; full system for admin)
+  const hasSectionAccess = (sectionKey) => {
+    if (userRole === 'admin') return true;
+    if (!sectionKey) return false;
+    if (sectionKey === 'user_management') {
+      return false; // Strictly Administrator-only
+    }
+    if (userRole === 'editor') {
+      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
+    }
+    if (sectionKey === 'raw_files' || sectionKey === 'reco') {
+      return false;
+    }
+    return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
+  };
+
+  // Helper to navigate safely and update browser URL without leaking unauthorized pages
+  const navigateToSection = (sectionKey, { replace = false } = {}) => {
+    if (!hasSectionAccess(sectionKey)) {
+      setAccessDeniedSection(sectionKey);
+      return;
+    }
+    setAccessDeniedSection(null);
+    setActivePage(sectionKey);
+    if (sectionKey === 'finance' && (!selectedMonth || selectedMonth.length === 0)) {
+      setSelectedMonth(['July']);
+    }
+    if (typeof window !== 'undefined') {
+      const targetPath = getPathForPageKey(sectionKey);
+      if (window.location.pathname !== targetPath) {
+        if (replace) {
+          window.history.replaceState({ page: sectionKey }, '', targetPath);
+        } else {
+          window.history.pushState({ page: sectionKey }, '', targetPath);
+        }
+      }
+    }
+  };
+
+  // Authorized operational file write/delete helpers (routes Editor through backend-verified APIs)
+  const insertFileEntryAuthorized = async (newFileEntry) => {
+    if (!canOperate) {
+      return { error: { message: 'Unauthorized: Editor or Administrator privileges required.' } };
+    }
+    const backendTok = getSavedReaderSession()?.token;
+    if (backendTok) {
+      try {
+        await editorInsertFile(newFileEntry, backendTok);
+        return { error: null };
+      } catch (err) {
+        if (err.status === 401 || err.code === 'ACCOUNT_DEACTIVATED') {
+          await forceLogoutWithMessage(err.message);
+        }
+        return { error: { message: err.message || 'Upload denied.' } };
+      }
+    }
+    return supabase.from('uploaded_files').insert([newFileEntry]);
+  };
+
+  const deleteFilesAuthorized = async ({ id = null, ids = null, prefix = null }) => {
+    if (!canOperate) {
+      return { error: { message: 'Unauthorized: Editor or Administrator privileges required.' } };
+    }
+    const backendTok = getSavedReaderSession()?.token;
+    if (backendTok) {
+      try {
+        if (prefix) {
+          await editorDeleteFilesByPrefix(prefix, backendTok);
+        } else if (Array.isArray(ids)) {
+          for (const fid of ids) {
+            await editorDeleteFile(fid, backendTok);
+          }
+        } else if (id) {
+          await editorDeleteFile(id, backendTok);
+        }
+        return { error: null };
+      } catch (err) {
+        if (err.status === 401 || err.code === 'ACCOUNT_DEACTIVATED') {
+          await forceLogoutWithMessage(err.message);
+        }
+        return { error: { message: err.message || 'Delete denied.' } };
+      }
+    }
+    if (prefix) {
+      return supabase.from('uploaded_files').delete().like('name', `${prefix}%`);
+    }
+    if (Array.isArray(ids)) {
+      return supabase.from('uploaded_files').delete().in('id', ids);
+    }
+    return supabase.from('uploaded_files').delete().eq('id', id);
+  };
+
+  // Ensure local browser cache (IndexedDB + inventory cache) is strictly scoped per user
+  const ensureCacheScopedToUser = async (email) => {
+    const normEmail = (email || '').trim().toLowerCase();
+    const prevEmail = localStorage.getItem(CACHE_USER_KEY);
+    if (prevEmail && prevEmail !== normEmail) {
+      localStorage.removeItem('dyno_inventory_cache');
+      await clearFileCache();
+    }
+    if (normEmail) {
+      localStorage.setItem(CACHE_USER_KEY, normEmail);
+    }
+  };
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [selectedProduct, setSelectedProduct] = useState(null);
@@ -609,6 +790,10 @@ Dyno Dashboard Auto-Mail`
   }, [activePoItem, selectedDrrRange]);
 
   const handleSendPoEmail = async () => {
+    if (!canOperate) {
+      setEmailError('Full Access (Editor) or Administrator privileges are required to send PO emails.');
+      return;
+    }
     setIsSendingEmail(true);
     setEmailError('');
     setEmailSuccess('');
@@ -616,11 +801,13 @@ Dyno Dashboard Auto-Mail`
       const endpoint = window.location.hostname === 'localhost'
         ? 'http://localhost:5001/api/send_po_email'
         : 'https://backend-production-bbaa.up.railway.app/api/send_po_email';
+      const token = await getFreshBearerToken(session);
 
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
           recipient: poMailRecipient,
@@ -737,19 +924,25 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // On Refresh: Sync today's real-time orders & refresh uploaded files
+  // On Refresh: Admin and Editor sync today's real-time orders; Readers are blocked from triggering data synchronization
   const handleTriggerSync = async () => {
+    if (!canOperate) return;
     if (isSyncing) return;
     setIsSyncing(true);
     try {
       const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
       const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
+      const token = await getFreshBearerToken(session);
 
       let synced = false;
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 8000);
-        const resp = await fetch(`${backendUrl}/api/sync`, { method: 'POST', signal: controller.signal });
+        const resp = await fetch(`${backendUrl}/api/sync`, {
+          method: 'POST',
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+          signal: controller.signal
+        });
         clearTimeout(timeoutId);
         if (resp.ok) {
           const res = await resp.json();
@@ -823,6 +1016,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleItemDirectoryUpload = (e) => {
+    if (!canOperate) return;
     const file = e.target.files[0];
     if (!file) return;
 
@@ -886,24 +1080,210 @@ Dyno Dashboard Auto-Mail`
     return () => document.removeEventListener('click', handleGlobalClick);
   }, []);
 
-  useEffect(() => {
-    if (userRole !== 'admin' && (activePage === 'raw_files' || activePage === 'reco')) {
-      setActivePage('dashboard');
+  // Force-logout helper when reader session is revoked or deactivated on backend
+  const forceLogoutWithMessage = async (message) => {
+    hasFetchedRef.current = false;
+    setSession(null);
+    setAuthProfile(null);
+    setUserPermissions([]);
+    setUserRole('reader');
+    setAccessDeniedSection(null);
+    setUploadedFiles([]);
+    setIsAuthVerifying(false);
+    saveReaderSession(null);
+    localStorage.removeItem('dyno_session');
+    localStorage.removeItem('dyno_inventory_cache');
+    localStorage.removeItem(CACHE_USER_KEY);
+    await clearFileCache();
+    if (message) {
+      setAuthError(message);
     }
-  }, [userRole, activePage]);
+  };
+
+  // Helper to apply verified backend user profile (Editor or Reader) and enforce URL routing
+  const applyVerifiedReaderProfile = (backendUser, { preserveUrlDenial = true } = {}) => {
+    const liveRole = backendUser?.role === 'editor' ? 'editor' : 'reader';
+    const perms = liveRole === 'editor'
+      ? [...ALL_DASHBOARD_SECTION_KEYS]
+      : (Array.isArray(backendUser?.permissions) ? backendUser.permissions : []);
+
+    setUserRole(liveRole);
+    setAuthProfile(backendUser);
+    setUserPermissions(perms);
+
+    // Sync cached metadata cleanly (without trusting it over live backend verification)
+    const saved = getSavedReaderSession();
+    if (saved && saved.token) {
+      saveReaderSession({ ...saved, user: backendUser });
+    }
+
+    const urlPage = typeof window !== 'undefined' ? getPageKeyFromPath(window.location.pathname) : null;
+
+    if (liveRole === 'editor') {
+      if (urlPage === 'user_management' && preserveUrlDenial) {
+        setAccessDeniedSection('user_management');
+        return;
+      }
+      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, 'raw_files', 'reco']);
+      const targetPage = (urlPage && editorAllowed.has(urlPage)) ? urlPage : 'dashboard';
+      setAccessDeniedSection(null);
+      setActivePage(targetPage);
+      if (typeof window !== 'undefined') {
+        const targetPath = getPathForPageKey(targetPage);
+        if (window.location.pathname !== targetPath) {
+          window.history.replaceState({ page: targetPage }, '', targetPath);
+        }
+      }
+      return;
+    }
+
+    if (perms.length === 0) {
+      setAccessDeniedSection(null);
+      return;
+    }
+
+    if (urlPage && !perms.includes(urlPage) && preserveUrlDenial) {
+      // Reader attempted to open an unauthorized URL directly -> show Access Denied!
+      setAccessDeniedSection(urlPage);
+      return;
+    }
+
+    if (urlPage && perms.includes(urlPage)) {
+      setAccessDeniedSection(null);
+      setActivePage(urlPage);
+      return;
+    }
+
+    // Redirect reader to their first authorized section
+    setAccessDeniedSection(null);
+    const firstSection = perms[0];
+    setActivePage(firstSection);
+    if (firstSection === 'finance') {
+      setSelectedMonth((prev) => (prev && prev.length > 0 ? prev : ['July']));
+    }
+    if (typeof window !== 'undefined') {
+      const targetPath = getPathForPageKey(firstSection);
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState({ page: firstSection }, '', targetPath);
+      }
+    }
+  };
+
+  // Guard activePage whenever userRole or live userPermissions change
+  useEffect(() => {
+    if (isAuthVerifying || !session) return;
+    if (userRole === 'admin') {
+      setAccessDeniedSection(null);
+      return;
+    }
+    if (userRole === 'editor') {
+      if (activePage === 'user_management') {
+        setAccessDeniedSection('user_management');
+      }
+      return;
+    }
+    if (userPermissions.length === 0) {
+      return;
+    }
+    if (!accessDeniedSection && !userPermissions.includes(activePage)) {
+      const firstAllowed = userPermissions[0];
+      setActivePage(firstAllowed);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({ page: firstAllowed }, '', getPathForPageKey(firstAllowed));
+      }
+    }
+  }, [userRole, userPermissions, activePage, isAuthVerifying, session, accessDeniedSection]);
+
+  // Listen for browser back/forward URL navigation to enforce route permissions
+  useEffect(() => {
+    const handlePopState = () => {
+      const pageFromUrl = getPageKeyFromPath(window.location.pathname);
+      if (!pageFromUrl) return;
+      if (hasSectionAccess(pageFromUrl)) {
+        setAccessDeniedSection(null);
+        setActivePage(pageFromUrl);
+      } else {
+        setAccessDeniedSection(pageFromUrl);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [userRole, userPermissions]);
 
   useEffect(() => {
-    // 1. Initialize from localStorage immediately (on page load/reload)
+    // 1A. Check for saved Reader session first — verify LIVE with backend before rendering any content
+    const readerSaved = getSavedReaderSession();
+    if (readerSaved && readerSaved.token) {
+      setIsAuthVerifying(true);
+      (async () => {
+        try {
+          const meRes = await fetchCurrentAuthProfile(readerSaved.token);
+          const liveUser = meRes.user;
+          await ensureCacheScopedToUser(liveUser.email);
+          setSession({ isReader: true, token: readerSaved.token, user: liveUser });
+          applyVerifiedReaderProfile(liveUser, { preserveUrlDenial: true });
+          setIsAuthVerifying(false);
+          if (!liveUser.must_change_password && (liveUser.permissions || []).length > 0 && !hasFetchedRef.current) {
+            hasFetchedRef.current = true;
+            fetchData({ readerToken: readerSaved.token, livePermissions: liveUser.permissions });
+          }
+        } catch (err) {
+          console.warn('[Auth] Reader session verification failed:', err.message);
+          await forceLogoutWithMessage(
+            err.code === 'ACCOUNT_DEACTIVATED'
+              ? 'Your account has been deactivated. Contact the administrator.'
+              : 'Your session has expired or been revoked. Please sign in again.'
+          );
+        }
+      })();
+      return;
+    }
+
+    // 1B. Initialize existing Admin Supabase session from localStorage & proactively refresh expired JWT
     const savedSession = localStorage.getItem('dyno_session');
     if (savedSession) {
       try {
         const parsed = JSON.parse(savedSession);
-        setSession(parsed);
-        setUserRole(getRoleFromEmail(parsed.user?.email || ''));
-        // Fetch data once on initial load
-        if (!hasFetchedRef.current) {
-          hasFetchedRef.current = true;
-          fetchData();
+        const role = getRoleFromEmail(parsed.user?.email || '');
+        if (role === 'admin') {
+          setSession(parsed);
+          setUserRole('admin');
+          setUserPermissions(ALL_DASHBOARD_SECTION_KEYS);
+          // Proactively sync/refresh Supabase JWT so backend API calls never fail with expired cached token
+          (async () => {
+            try {
+              const { data: liveData } = await supabase.auth.getSession();
+              let liveSb = liveData?.session || null;
+              const nowSec = Math.floor(Date.now() / 1000);
+              if (!liveSb?.access_token || (liveSb.expires_at && liveSb.expires_at <= nowSec + 60)) {
+                const { data: refData } = liveSb?.refresh_token
+                  ? await supabase.auth.refreshSession()
+                  : (parsed?.refresh_token
+                      ? await supabase.auth.refreshSession({ refresh_token: parsed.refresh_token })
+                      : { data: null });
+                if (refData?.session?.access_token) {
+                  liveSb = refData.session;
+                }
+              }
+              if (liveSb?.access_token && getRoleFromEmail(liveSb.user?.email || '') === 'admin') {
+                setSession(liveSb);
+                localStorage.setItem('dyno_session', JSON.stringify(liveSb));
+              }
+            } catch (refreshErr) {
+              console.warn('[Auth] Admin session silent refresh warning:', refreshErr);
+            }
+          })();
+          ensureCacheScopedToUser(parsed.user?.email || '').then(() => {
+            if (!hasFetchedRef.current) {
+              hasFetchedRef.current = true;
+              fetchData();
+            }
+          });
+        } else {
+          // Legacy non-admin Supabase session is no longer permitted directly
+          localStorage.removeItem('dyno_session');
+          supabase.auth.signOut();
+          setSession(null);
         }
       } catch (e) {
         console.error("Failed to parse saved session", e);
@@ -911,19 +1291,21 @@ Dyno Dashboard Auto-Mail`
       }
     }
 
-    // 2. Listen for Supabase Auth changes
-    // IMPORTANT: Only update session/role here. NEVER call fetchData() here.
-    // fetchData() is called explicitly after login and on initial mount only.
-    // This prevents the dashboard from re-downloading data on every tab switch
-    // (which triggers TOKEN_REFRESHED or INITIAL_SESSION events).
+    // 2. Listen for Supabase Auth changes (Admin session only)
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, sbSession) => {
+      if (getSavedReaderSession()?.token) {
+        return; // Reader sessions are managed by backend auth, never Supabase Auth
+      }
       if (sbSession) {
-        setSession(sbSession);
-        localStorage.setItem('dyno_session', JSON.stringify(sbSession));
-        setUserRole(getRoleFromEmail(sbSession.user?.email || ''));
-        // Do NOT call fetchData() here — handled by handleAuth and initial mount
+        const role = getRoleFromEmail(sbSession.user?.email || '');
+        if (role === 'admin') {
+          setSession(sbSession);
+          localStorage.setItem('dyno_session', JSON.stringify(sbSession));
+          setUserRole('admin');
+          setUserPermissions(ALL_DASHBOARD_SECTION_KEYS);
+        }
       } else if (event === 'SIGNED_OUT') {
         hasFetchedRef.current = false;
         setSession(null);
@@ -935,7 +1317,26 @@ Dyno Dashboard Auto-Mail`
     return () => subscription.unsubscribe();
   }, []);
 
-  const downloadInventorySilently = async (inventoryFiles) => {
+  const fetchBatchFromAuthorizedSource = async (ids, explicitReaderToken = null) => {
+    const readerToken = explicitReaderToken || getSavedReaderSession()?.token;
+    if (readerToken) {
+      try {
+        const res = await fetchReaderFilesBatch(ids, { token: readerToken });
+        return { data: res.files || [], error: null };
+      } catch (err) {
+        if (err.status === 401 || err.code === 'ACCOUNT_DEACTIVATED' || err.code === 'SESSION_REVOKED') {
+          await forceLogoutWithMessage(err.message);
+        }
+        return { data: null, error: err };
+      }
+    }
+    return supabase
+      .from('uploaded_files')
+      .select('id, data')
+      .in('id', ids);
+  };
+
+  const downloadInventorySilently = async (inventoryFiles, explicitReaderToken = null) => {
     if (inventoryFiles.length === 0) {
       setIsInventoryLoading(false);
       return;
@@ -965,7 +1366,7 @@ Dyno Dashboard Auto-Mail`
         }
       });
 
-      // Fetch missing files from Supabase
+      // Fetch missing files from authorized source (Backend for Reader, Supabase for Admin)
       if (missingIds.length > 0) {
         const batchSize = 15;
         const batches = [];
@@ -974,10 +1375,7 @@ Dyno Dashboard Auto-Mail`
         }
 
         for (const batch of batches) {
-          const { data, error } = await supabase
-            .from('uploaded_files')
-            .select('id, data')
-            .in('id', batch);
+          const { data, error } = await fetchBatchFromAuthorizedSource(batch, explicitReaderToken);
 
           if (!error && data) {
             data.forEach(item => {
@@ -1029,14 +1427,11 @@ Dyno Dashboard Auto-Mail`
     }
   };
 
-  const downloadLaunchDatesSilently = async (launchDateFiles) => {
+  const downloadLaunchDatesSilently = async (launchDateFiles, explicitReaderToken = null) => {
     if (launchDateFiles.length === 0) return;
     try {
       const ids = launchDateFiles.map(f => f.id);
-      const { data, error } = await supabase
-        .from('uploaded_files')
-        .select('id, data')
-        .in('id', ids);
+      const { data, error } = await fetchBatchFromAuthorizedSource(ids, explicitReaderToken);
 
       if (!error && data) {
         const updates = {};
@@ -1056,8 +1451,81 @@ Dyno Dashboard Auto-Mail`
     }
   };
 
-  const fetchData = async () => {
-    // 1. Fetch only metadata first (Lightning fast)
+  const fetchData = async (options = {}) => {
+    const readerToken = options?.readerToken || getSavedReaderSession()?.token;
+
+    // BACKEND-AUTHENTICATED PATH (Editor or Reader): Strictly server-validated & permission-scoped data loading
+    if (readerToken) {
+      try {
+        const meRes = await fetchCurrentAuthProfile(readerToken);
+        const liveUser = meRes.user;
+        const liveRole = liveUser?.role === 'editor' ? 'editor' : 'reader';
+        const livePerms = liveRole === 'editor' ? [...ALL_DASHBOARD_SECTION_KEYS] : (liveUser?.permissions || []);
+        setUserRole(liveRole);
+        setAuthProfile(liveUser);
+        setUserPermissions(livePerms);
+
+        if (liveUser.must_change_password) {
+          setUploadedFiles([]);
+          return;
+        }
+        if (liveRole !== 'editor' && livePerms.length === 0) {
+          setUploadedFiles([]);
+          await clearFileCache();
+          localStorage.removeItem('dyno_inventory_cache');
+          return;
+        }
+
+        const metaRes = await fetchReaderFilesMetadata({ token: readerToken });
+        const eligibleSourceFiles = (metaRes.files || []).filter(f => !isExcludedDailySyncFile(f.name));
+
+        const formatted = eligibleSourceFiles.map(f => ({
+          id: f.id,
+          name: f.name,
+          uploadDate: new Date(f.upload_date),
+          recordCount: f.record_count,
+          data: []
+        }));
+        setUploadedFiles(formatted);
+
+        // Prune IndexedDB so any revoked section files are immediately removed from local cache
+        pruneOldCache(formatted.map(f => f.id)).catch(() => {});
+
+        const todayFileName = getTodayRealtimeFileName();
+        const realtimeFile = formatted.find(f => f.name === todayFileName);
+        if (realtimeFile && realtimeFile.uploadDate) {
+          setLastSyncTime(realtimeFile.uploadDate);
+        } else if (formatted.length > 0 && formatted[0].uploadDate) {
+          setLastSyncTime(formatted[0].uploadDate);
+        }
+
+        if (formatted.length > 0) {
+          const mainFiles = formatted.filter(f =>
+            !isFY25File(f.name) &&
+            !(f.name || '').startsWith('[INVENTORY]') &&
+            !(f.name || '').startsWith('[LAUNCH_DATES]')
+          );
+          startBackgroundDownload(mainFiles, readerToken);
+
+          const inventoryFiles = formatted.filter(f => (f.name || '').startsWith('[INVENTORY]'));
+          downloadInventorySilently(inventoryFiles, readerToken);
+
+          const launchDateFiles = formatted.filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
+          downloadLaunchDatesSilently(launchDateFiles, readerToken);
+        }
+      } catch (err) {
+        if (err.status === 401 || err.code === 'ACCOUNT_DEACTIVATED' || err.code === 'SESSION_REVOKED') {
+          await forceLogoutWithMessage(err.message);
+        } else if (err.code === 'NO_SECTIONS_AUTHORIZED') {
+          setUploadedFiles([]);
+        } else {
+          console.error('[Reader Data Fetch] Error:', err);
+        }
+      }
+      return;
+    }
+
+    // ADMIN PATH: Preserved high-speed direct Supabase fetch (unchanged)
     const { data, error } = await supabase.from('uploaded_files').select('id, name, upload_date, record_count').order('upload_date', { ascending: false });
     
     if (!error && data) {
@@ -1132,9 +1600,38 @@ Dyno Dashboard Auto-Mail`
       if (document.visibilityState === 'visible') {
         const now = Date.now();
         const elapsedMinutes = (now - lastActiveTime) / 60000;
+        const readerToken = getSavedReaderSession()?.token;
+
+        // For backend-authenticated users (Editor or Reader), always re-validate live role, permissions & deactivation status on tab focus
+        if (readerToken) {
+          try {
+            const meRes = await fetchCurrentAuthProfile(readerToken);
+            if (meRes && meRes.user) {
+              const nextRole = meRes.user.role === 'editor' ? 'editor' : 'reader';
+              const nextPermsList = nextRole === 'editor' ? [...ALL_DASHBOARD_SECTION_KEYS] : (meRes.user.permissions || []);
+              const prevPerms = JSON.stringify(userPermissions);
+              const nextPerms = JSON.stringify(nextPermsList);
+              const roleChanged = nextRole !== userRole;
+              setUserRole(nextRole);
+              setAuthProfile(meRes.user);
+              setUserPermissions(nextPermsList);
+              if (roleChanged || prevPerms !== nextPerms) {
+                if (roleChanged && nextRole === 'reader') {
+                  localStorage.removeItem('dyno_inventory_cache');
+                  await clearFileCache();
+                }
+                await fetchData({ readerToken });
+              }
+            }
+          } catch (err) {
+            if (err.status === 401 || err.code === 'ACCOUNT_DEACTIVATED' || err.code === 'SESSION_REVOKED') {
+              await forceLogoutWithMessage(err.message);
+            }
+          }
+        }
         
         // If tab was in background for > 2 minutes (or overnight)
-        if (elapsedMinutes >= 2) {
+        if (elapsedMinutes >= 2 && (readerToken || localStorage.getItem('dyno_session'))) {
           console.log(`[Auto-Refresh] Tab focused after ${elapsedMinutes.toFixed(1)} mins inactivity. Refreshing data silently...`);
           try {
             await fetchData();
@@ -1151,7 +1648,7 @@ Dyno Dashboard Auto-Mail`
     
     // Periodic silent refresh every 3 minutes while page is open
     const periodicTimer = setInterval(async () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && (getSavedReaderSession()?.token || localStorage.getItem('dyno_session'))) {
         try {
           await fetchData();
         } catch {}
@@ -1163,9 +1660,9 @@ Dyno Dashboard Auto-Mail`
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       clearInterval(periodicTimer);
     };
-  }, []);
+  }, [userPermissions, userRole]);
 
-  const downloadFilesData = async (files, setProgress) => {
+  const downloadFilesData = async (files, setProgress, explicitReaderToken = null) => {
     // Filter BEFORE downloading/importing
     const eligibleFiles = (files || []).filter(f => !isExcludedDailySyncFile(f.name));
     if (eligibleFiles.length === 0) return;
@@ -1213,10 +1710,7 @@ Dyno Dashboard Auto-Mail`
     const promises = batches.map(async (batch) => {
       const batchIds = batch.map(f => f.id);
       try {
-        const { data, error } = await supabase
-          .from('uploaded_files')
-          .select('id, data')
-          .in('id', batchIds);
+        const { data, error } = await fetchBatchFromAuthorizedSource(batchIds, explicitReaderToken);
           
         if (!error && data) {
           data.forEach(item => {
@@ -1413,16 +1907,20 @@ Dyno Dashboard Auto-Mail`
     }
   };
 
-  const startBackgroundDownload = async (files) => {
-    await downloadFilesData(files, setDownloadProgress);
+  const startBackgroundDownload = async (files, explicitReaderToken = null) => {
+    await downloadFilesData(files, setDownloadProgress, explicitReaderToken);
   };
 
   const loadFY25Data = async () => {
+    if (!hasSectionAccess('previous_years')) {
+      setReportError('You do not have permission to access Previous Years (FY25) data.');
+      return;
+    }
     setIsFY25Loading(true);
     const fy25Files = uploadedFiles.filter(f => isFY25File(f.name) && f.data.length === 0);
     
     if (fy25Files.length > 0) {
-      await downloadFilesData(fy25Files, setFy25Progress);
+      await downloadFilesData(fy25Files, setFy25Progress, getSavedReaderSession()?.token || null);
     }
     setIsFY25Loaded(true);
     setIsFY25Loading(false);
@@ -1448,6 +1946,14 @@ Dyno Dashboard Auto-Mail`
 
   const downloadIntelliReport = async () => {
     setReportError('');
+    if (!hasSectionAccess('intelli_report') || !hasSectionAccess('inventory')) {
+      setReportError('You do not have authorization to download the Intelli Inventory Report.');
+      return;
+    }
+    if (selectedReportFY === 'FY25' && !hasSectionAccess('previous_years')) {
+      setReportError('You do not have authorization to export Previous Years (FY25) data.');
+      return;
+    }
     setIsGeneratingReport(true);
 
     try {
@@ -1485,17 +1991,23 @@ Dyno Dashboard Auto-Mail`
       const apiEndpoint = isLocal 
         ? 'http://localhost:5001/api/generate_report'
         : 'https://backend-production-bbaa.up.railway.app/api/generate_report';
+      const token = await getFreshBearerToken(session);
 
       const response = await fetch(apiEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
       });
 
       if (!response.ok) {
-        const errJson = await response.json();
+        const errJson = await response.json().catch(() => ({}));
+        if (response.status === 401 || errJson.code === 'ACCOUNT_DEACTIVATED') {
+          await forceLogoutWithMessage(errJson.error);
+          return;
+        }
         throw new Error(errJson.error || `HTTP error ${response.status}`);
       }
 
@@ -1519,6 +2031,14 @@ Dyno Dashboard Auto-Mail`
 
   const downloadWeeklyBusinessReport = async () => {
     setReportError('');
+    if (!hasSectionAccess('intelli_report') || !(hasSectionAccess('dashboard') || hasSectionAccess('finance') || hasSectionAccess('trends'))) {
+      setReportError('You do not have authorization to download the Weekly Business Report.');
+      return;
+    }
+    if (selectedReportFY === 'FY25' && !hasSectionAccess('previous_years')) {
+      setReportError('You do not have authorization to export Previous Years (FY25) data.');
+      return;
+    }
     setIsGeneratingReport(true);
 
     try {
@@ -1555,17 +2075,23 @@ Dyno Dashboard Auto-Mail`
       const apiEndpoint = isLocal 
         ? 'http://localhost:5001/api/generate_weekly_business_report'
         : 'https://backend-production-bbaa.up.railway.app/api/generate_weekly_business_report';
+      const token = await getFreshBearerToken(session);
 
       const response = await fetch(apiEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
       });
 
       if (!response.ok) {
-        const errJson = await response.json();
+        const errJson = await response.json().catch(() => ({}));
+        if (response.status === 401 || errJson.code === 'ACCOUNT_DEACTIVATED') {
+          await forceLogoutWithMessage(errJson.error);
+          return;
+        }
         throw new Error(errJson.error || `HTTP error ${response.status}`);
       }
 
@@ -1589,6 +2115,10 @@ Dyno Dashboard Auto-Mail`
 
   const downloadSaleReport = async () => {
     try {
+      if (!hasSectionAccess('intelli_report') || !(hasSectionAccess('dashboard') || hasSectionAccess('trends') || hasSectionAccess('product_level'))) {
+        setReportError('You do not have authorization to download the Sale Report.');
+        return;
+      }
       if (!saleReportStartDate || !saleReportEndDate) {
         setReportError('Please select both Start Date and End Date.');
         return;
@@ -1644,11 +2174,16 @@ Dyno Dashboard Auto-Mail`
     }
   };
 
-  // Main Dashboard Excel Export Handler
+  // Main Dashboard Excel Export Handler (requires Get Report permission or Admin)
   const handleDownloadExcelReport = async () => {
     try {
       setExportError('');
       setExportSuccess('');
+
+      if (!hasSectionAccess('intelli_report')) {
+        setExportError('Report download is restricted. Ask your administrator for Get Report access.');
+        return;
+      }
 
       if (!filteredData || filteredData.length === 0) {
         setExportError('No sales records exist for the selected date range and filters.');
@@ -1740,6 +2275,36 @@ Dyno Dashboard Auto-Mail`
       return;
     }
 
+    // 1. READER LOGIN FLOW (Backend RBAC Authentication — never issues Supabase Auth JWT)
+    if (loginRole === 'user') {
+      try {
+        const res = await loginReader(emailToUse, authPassword);
+        await ensureCacheScopedToUser(res.user.email);
+        // Ensure any leftover Supabase admin session is cleared
+        localStorage.removeItem('dyno_session');
+        await supabase.auth.signOut().catch(() => {});
+
+        const readerSessionObj = { isReader: true, token: res.token, expires_at: res.expires_at, user: res.user };
+        saveReaderSession({ token: res.token, expires_at: res.expires_at, user: res.user });
+        setSession(readerSessionObj);
+        applyVerifiedReaderProfile(res.user, { preserveUrlDenial: false });
+        setIsAuthVerifying(false);
+
+        if (!res.user.must_change_password && (res.user.role === 'editor' || (res.user.permissions || []).length > 0)) {
+          hasFetchedRef.current = true;
+          fetchData({ readerToken: res.token, livePermissions: res.user.permissions });
+        } else {
+          setUploadedFiles([]);
+        }
+      } catch (err) {
+        setAuthError(err.message || 'Invalid credentials. Please check your ID and password.');
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // 2. ADMINISTRATOR LOGIN FLOW (Existing Supabase Auth preserved 100%)
     const { data: authData, error } = await supabase.auth.signInWithPassword({
       email: emailToUse,
       password: authPassword,
@@ -1753,22 +2318,51 @@ Dyno Dashboard Auto-Mail`
     }
 
     if (authData.session) {
+      await ensureCacheScopedToUser(authData.session.user?.email || '');
+      saveReaderSession(null);
       setSession(authData.session);
       localStorage.setItem('dyno_session', JSON.stringify(authData.session));
-      const role = getRoleFromEmail(authData.session.user?.email || '');
-      setUserRole(role);
+      setUserRole('admin');
+      setAuthProfile({
+        full_name: 'Administrator',
+        email: authData.session.user?.email || ADMIN_EMAIL,
+        role: 'admin',
+        status: 'active',
+        must_change_password: false
+      });
+      setUserPermissions(ALL_DASHBOARD_SECTION_KEYS);
+      setAccessDeniedSection(null);
+      setIsAuthVerifying(false);
       hasFetchedRef.current = true;
       fetchData();
     }
     setIsLoading(false);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const activeTok = getActiveBearerToken(session);
+    if (activeTok) {
+      logoutBackendSession(activeTok);
+    }
+    hasFetchedRef.current = false;
     setSession(null);
+    setAuthProfile(null);
+    setUserPermissions([]);
+    setUserRole('reader');
+    setAccessDeniedSection(null);
+    setUploadedFiles([]);
+    saveReaderSession(null);
     localStorage.removeItem('dyno_session');
-    supabase.auth.signOut();
+    localStorage.removeItem('dyno_inventory_cache');
+    localStorage.removeItem(CACHE_USER_KEY);
+    await clearFileCache();
+    supabase.auth.signOut().catch(() => {});
     setAuthEmail('');
     setAuthPassword('');
+    setAuthError('');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
   };
 
   const data = useMemo(() => {
@@ -2098,7 +2692,7 @@ Dyno Dashboard Auto-Mail`
         data: chunk
       };
 
-      const { error } = await supabase.from('uploaded_files').insert([newFileEntry]);
+      const { error } = await insertFileEntryAuthorized(newFileEntry);
       if (error) {
         console.error("Upload chunk error:", error);
         success = false;
@@ -2125,6 +2719,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleFileUpload = (e) => {
+    if (!canOperate) return;
     const file = e.target.files[0];
     if (!file) return;
     if (isExcludedDailySyncFile(file.name)) {
@@ -2253,6 +2848,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleLiveDatesUpload = async (e) => {
+    if (!canOperate) return;
     const file = e.target.files[0];
     if (!file) return;
     const targetElement = e.target;
@@ -2324,16 +2920,26 @@ Dyno Dashboard Auto-Mail`
           return null;
         };
 
-        // Fetch existing launch date files from Supabase to merge
-        const { data: existingFiles, error: fetchError } = await supabase
-          .from('uploaded_files')
-          .select('id, name, data');
-
-        if (fetchError) throw fetchError;
+        // Fetch existing launch date files to merge (Admin via Supabase, Editor via verified backend API)
+        let launchDateFiles = [];
+        if (userRole === 'editor') {
+          const token = getActiveBearerToken(session);
+          const metaRes = await fetchReaderFilesMetadata({ token });
+          const launchMeta = (metaRes.files || []).filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
+          if (launchMeta.length > 0) {
+            const batchRes = await fetchReaderFileBatch({ token, ids: launchMeta.map(f => f.id) });
+            launchDateFiles = batchRes.files || [];
+          }
+        } else {
+          const { data: existingFiles, error: fetchError } = await supabase
+            .from('uploaded_files')
+            .select('id, name, data');
+          if (fetchError) throw fetchError;
+          launchDateFiles = existingFiles.filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
+        }
 
         // Build existing mapping from existing [LAUNCH_DATES] files in database
         const existingMap = {};
-        const launchDateFiles = existingFiles.filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
         
         launchDateFiles.forEach(f => {
           if (f.data && Array.isArray(f.data)) {
@@ -2401,10 +3007,7 @@ Dyno Dashboard Auto-Mail`
         // Delete all old launch date files from database to replace with merged data
         const fileIdsToDelete = launchDateFiles.map(f => f.id);
         if (fileIdsToDelete.length > 0) {
-          const { error: deleteError } = await supabase
-            .from('uploaded_files')
-            .delete()
-            .in('id', fileIdsToDelete);
+          const { error: deleteError } = await deleteFilesAuthorized({ ids: fileIdsToDelete });
 
           if (deleteError) throw deleteError;
         }
@@ -2416,9 +3019,7 @@ Dyno Dashboard Auto-Mail`
           data: mergedData
         };
 
-        const { error: insertError } = await supabase
-          .from('uploaded_files')
-          .insert([newFileEntry]);
+        const { error: insertError } = await insertFileEntryAuthorized(newFileEntry);
 
         if (insertError) throw insertError;
 
@@ -2443,13 +3044,6 @@ Dyno Dashboard Auto-Mail`
       setRecoError('');
       setRecoSuccess('');
 
-      // 1. Fetch metadata of all files from Supabase to filter matches
-      const { data: dbFiles, error: fetchError } = await supabase
-        .from('uploaded_files')
-        .select('id, name, data');
-
-      if (fetchError) throw fetchError;
-
       // Map months to their common abbreviation
       const monthAbbrs = {
         'January': 'jan',
@@ -2468,6 +3062,31 @@ Dyno Dashboard Auto-Mail`
 
       const targetMonthLower = targetMonth.toLowerCase();
       const targetAbbr = monthAbbrs[targetMonth];
+
+      // 1. Fetch existing files to filter matches (Admin via Supabase, Editor via verified backend API)
+      let dbFiles = [];
+      if (userRole === 'editor') {
+        const token = getActiveBearerToken(session);
+        const metaRes = await fetchReaderFilesMetadata({ token });
+        const candidateMeta = (metaRes.files || []).filter(f => {
+          const name = f.name || '';
+          if (name.startsWith('[RETURN]') || name.startsWith('[INVENTORY]') || name.startsWith('[CANCELLATION]') || name.startsWith('[LAUNCH_DATES]')) return false;
+          const lowerName = name.toLowerCase();
+          return lowerName.includes(targetMonthLower) || (targetAbbr && lowerName.includes(targetAbbr));
+        });
+        for (let i = 0; i < candidateMeta.length; i += 10) {
+          const sliceIds = candidateMeta.slice(i, i + 10).map(f => f.id);
+          const batchRes = await fetchReaderFileBatch({ token, ids: sliceIds });
+          dbFiles.push(...(batchRes.files || []));
+        }
+      } else {
+        const { data: fetchedFiles, error: fetchError } = await supabase
+          .from('uploaded_files')
+          .select('id, name, data');
+
+        if (fetchError) throw fetchError;
+        dbFiles = fetchedFiles || [];
+      }
 
       // Filter file records to delete
       const filesToDelete = dbFiles.filter(f => {
@@ -2511,10 +3130,7 @@ Dyno Dashboard Auto-Mail`
 
       // 2. Delete matched files from Supabase
       if (fileIdsToDelete.length > 0) {
-        const { error: deleteError } = await supabase
-          .from('uploaded_files')
-          .delete()
-          .in('id', fileIdsToDelete);
+        const { error: deleteError } = await deleteFilesAuthorized({ ids: fileIdsToDelete });
 
         if (deleteError) throw deleteError;
       }
@@ -2536,9 +3152,7 @@ Dyno Dashboard Auto-Mail`
           data: chunk
         };
 
-        const { error: insertError } = await supabase
-          .from('uploaded_files')
-          .insert([newFileEntry]);
+        const { error: insertError } = await insertFileEntryAuthorized(newFileEntry);
 
         if (insertError) throw insertError;
 
@@ -2567,6 +3181,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleReconciliationUpload = () => {
+    if (!canOperate) return;
     if (!recoFile) {
       setRecoError('Please choose a file to upload.');
       return;
@@ -2712,6 +3327,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleReturnUpload = (e) => {
+    if (!canOperate) return;
     const file = e.target.files[0];
     if (!file) return;
 
@@ -2855,7 +3471,7 @@ Dyno Dashboard Auto-Mail`
           data: chunk
         };
 
-        const { error } = await supabase.from('uploaded_files').insert([newFileEntry]);
+        const { error } = await insertFileEntryAuthorized(newFileEntry);
         if (error) {
           console.error("Upload chunk error:", error);
           success = false;
@@ -2881,6 +3497,7 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleInventoryUpload = (e) => {
+    if (!canOperate) return;
     const file = e.target.files[0];
     if (!file) return;
 
@@ -2921,10 +3538,7 @@ Dyno Dashboard Auto-Mail`
       setUploadedFiles(prev => prev.filter(f => !(f.name || '').startsWith('[INVENTORY]')));
       
       // Automatically clear out any old inventory files from database first
-      const { error: deleteError } = await supabase
-        .from('uploaded_files')
-        .delete()
-        .like('name', '[INVENTORY]%');
+      const { error: deleteError } = await deleteFilesAuthorized({ prefix: '[INVENTORY]' });
         
       if (deleteError) {
         console.error("Error clearing old inventory files:", deleteError);
@@ -2944,7 +3558,7 @@ Dyno Dashboard Auto-Mail`
           data: chunk
         };
 
-        const { error } = await supabase.from('uploaded_files').insert([newFileEntry]);
+        const { error } = await insertFileEntryAuthorized(newFileEntry);
         if (error) {
           console.error("Upload inventory chunk error:", error);
           success = false;
@@ -2970,7 +3584,8 @@ Dyno Dashboard Auto-Mail`
   };
 
   const handleDeleteFile = async (fileId) => {
-    const { error } = await supabase.from('uploaded_files').delete().eq('id', fileId);
+    if (!canOperate) return;
+    const { error } = await deleteFilesAuthorized({ id: fileId });
     if (!error) {
       setUploadedFiles(prev => prev.filter(f => f.id !== fileId));
     } else {
@@ -4595,6 +5210,66 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
       );
   }
 
+  // Prevent flashing any unauthorized content while verifying a restored Reader session
+  if (isAuthVerifying) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: '#1e1e2f',
+        color: '#e2e8f0',
+        gap: '1rem'
+      }}>
+        <GlowingLogoIcon size={44} />
+        <p style={{ margin: 0, fontSize: '0.95rem', color: 'var(--text-secondary, #9a9a9a)' }}>
+          Verifying your session and permissions...
+        </p>
+      </div>
+    );
+  }
+
+  // Enforce mandatory password change on first login or after administrator password reset
+  if (userRole !== 'admin' && authProfile?.must_change_password) {
+    return (
+      <ForcePasswordChangeModal
+        user={authProfile}
+        token={getActiveBearerToken(session)}
+        onLogout={handleLogout}
+        onSuccess={(res) => {
+          const updatedSession = {
+            isReader: true,
+            token: res.token,
+            expires_at: res.expires_at,
+            user: res.user
+          };
+          saveReaderSession({ token: res.token, expires_at: res.expires_at, user: res.user });
+          setSession(updatedSession);
+          applyVerifiedReaderProfile(res.user, { preserveUrlDenial: false });
+          if (res.user.role === 'editor' || (res.user.permissions || []).length > 0) {
+            hasFetchedRef.current = true;
+            fetchData({ readerToken: res.token, livePermissions: res.user.permissions });
+          }
+        }}
+      />
+    );
+  }
+
+  const userInitials = userRole === 'admin'
+    ? 'MN'
+    : (authProfile?.full_name || authProfile?.email || 'RD')
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0].toUpperCase())
+        .join('') || 'RD';
+
+  const firstAuthorizedSection = canOperate ? 'dashboard' : (userPermissions[0] || null);
+  const isReaderWithoutSections = userRole === 'reader' && userPermissions.length === 0;
+  const isCurrentViewDenied = userRole !== 'admin' && (Boolean(accessDeniedSection) || !hasSectionAccess(activePage));
+
   const renderSortHeader = (field, label, alignLeft = false) => {
     const isActive = inventorySortField === field;
     return (
@@ -4636,9 +5311,11 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
         <div className="sidebar-top">
           <div 
             className="brand"
-            onClick={() => setActivePage('dashboard')}
-            style={{ cursor: 'pointer' }}
-            title="Go to Dashboard"
+            onClick={() => {
+              if (firstAuthorizedSection) navigateToSection(firstAuthorizedSection);
+            }}
+            style={{ cursor: firstAuthorizedSection ? 'pointer' : 'default' }}
+            title={firstAuthorizedSection ? 'Go to Home Section' : 'Purple United Kids'}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{
@@ -4673,59 +5350,83 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             </button>
           </div>
           <nav className={`nav-menu ${isMobileMenuOpen ? 'open' : ''}`}>
-            <div className={`nav-item ${activePage === 'dashboard' ? 'active' : ''}`} onClick={() => { setActivePage('dashboard'); setIsMobileMenuOpen(false); }}>
-              <Home size={20} />
-              <span>Dashboard</span>
-            </div>
-              <div className={`nav-item ${activePage === 'finance' ? 'active' : ''}`} onClick={() => { setActivePage('finance'); setIsMobileMenuOpen(false); if (!selectedMonth || selectedMonth.length === 0) setSelectedMonth(['July']); }}>
+            {hasSectionAccess('dashboard') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'dashboard' ? 'active' : ''}`} onClick={() => { navigateToSection('dashboard'); setIsMobileMenuOpen(false); }}>
+                <Home size={20} />
+                <span>Dashboard</span>
+              </div>
+            )}
+            {hasSectionAccess('finance') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'finance' ? 'active' : ''}`} onClick={() => { navigateToSection('finance'); setIsMobileMenuOpen(false); }}>
                 <DollarSign size={20} />
                 <span>Finance</span>
               </div>
-            <div className={`nav-item ${activePage === 'trends' ? 'active' : ''}`} onClick={() => { setActivePage('trends'); setIsMobileMenuOpen(false); }}>
-              <BarChart2 size={20} />
-              <span>Trends</span>
-            </div>
-            <div className={`nav-item ${activePage === 'insights' ? 'active' : ''}`} onClick={() => { setActivePage('insights'); setIsMobileMenuOpen(false); }}>
-              <Star size={20} />
-              <span>Insights</span>
-            </div>
-            <div className={`nav-item ${activePage === 'inventory' ? 'active' : ''}`} onClick={() => { setActivePage('inventory'); setIsMobileMenuOpen(false); }}>
-              <Package size={20} />
-              <span>Merchandising Corner</span>
-            </div>
-            <div className={`nav-item ${activePage === 'product_level' ? 'active' : ''}`} onClick={() => { setActivePage('product_level'); setIsMobileMenuOpen(false); }}>
-              <Layers size={20} />
-              <span>Product Level</span>
-            </div>
-            <div className={`nav-item ${activePage === 'goals' ? 'active' : ''}`} onClick={() => { setActivePage('goals'); setIsMobileMenuOpen(false); }}>
-              <Target size={20} />
-              <span>Target & Goals</span>
-            </div>
-            <div className={`nav-item ${activePage === 'previous_years' ? 'active' : ''}`} onClick={() => { setActivePage('previous_years'); setIsMobileMenuOpen(false); }}>
-              <Database size={20} />
-              <span>Previous Years</span>
-            </div>
-            <div className={`nav-item ${activePage === 'intelli_report' ? 'active' : ''}`} onClick={() => { setActivePage('intelli_report'); setIsMobileMenuOpen(false); }}>
-              <Cpu size={20} />
-              <span>Get Report</span>
-            </div>
-            {userRole === 'admin' && (
+            )}
+            {hasSectionAccess('trends') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'trends' ? 'active' : ''}`} onClick={() => { navigateToSection('trends'); setIsMobileMenuOpen(false); }}>
+                <BarChart2 size={20} />
+                <span>Trends</span>
+              </div>
+            )}
+            {hasSectionAccess('insights') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'insights' ? 'active' : ''}`} onClick={() => { navigateToSection('insights'); setIsMobileMenuOpen(false); }}>
+                <Star size={20} />
+                <span>Insights</span>
+              </div>
+            )}
+            {hasSectionAccess('inventory') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'inventory' ? 'active' : ''}`} onClick={() => { navigateToSection('inventory'); setIsMobileMenuOpen(false); }}>
+                <Package size={20} />
+                <span>Merchandising Corner</span>
+              </div>
+            )}
+            {hasSectionAccess('product_level') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'product_level' ? 'active' : ''}`} onClick={() => { navigateToSection('product_level'); setIsMobileMenuOpen(false); }}>
+                <Layers size={20} />
+                <span>Product Level</span>
+              </div>
+            )}
+            {hasSectionAccess('goals') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'goals' ? 'active' : ''}`} onClick={() => { navigateToSection('goals'); setIsMobileMenuOpen(false); }}>
+                <Target size={20} />
+                <span>Target & Goals</span>
+              </div>
+            )}
+            {hasSectionAccess('previous_years') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'previous_years' ? 'active' : ''}`} onClick={() => { navigateToSection('previous_years'); setIsMobileMenuOpen(false); }}>
+                <Database size={20} />
+                <span>Previous Years</span>
+              </div>
+            )}
+            {hasSectionAccess('intelli_report') && (
+              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'intelli_report' ? 'active' : ''}`} onClick={() => { navigateToSection('intelli_report'); setIsMobileMenuOpen(false); }}>
+                <Cpu size={20} />
+                <span>Get Report</span>
+              </div>
+            )}
+            {canOperate && (
               <>
-                <div className={`nav-item ${activePage === 'raw_files' ? 'active' : ''}`} onClick={() => { setActivePage('raw_files'); setIsMobileMenuOpen(false); }}>
+                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'raw_files' ? 'active' : ''}`} onClick={() => { navigateToSection('raw_files'); setIsMobileMenuOpen(false); }}>
                   <FileText size={20} />
                   <span>Raw Files</span>
                 </div>
-                <div className={`nav-item ${activePage === 'reco' ? 'active' : ''}`} onClick={() => { setActivePage('reco'); setIsMobileMenuOpen(false); }}>
+                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'reco' ? 'active' : ''}`} onClick={() => { navigateToSection('reco'); setIsMobileMenuOpen(false); }}>
                   <RefreshCw size={20} />
                   <span>Reco Section</span>
                 </div>
               </>
             )}
+            {userRole === 'admin' && (
+              <div className={`nav-item ${activePage === 'user_management' ? 'active' : ''}`} onClick={() => { navigateToSection('user_management'); setIsMobileMenuOpen(false); }}>
+                <Users size={20} />
+                <span>User Management</span>
+              </div>
+            )}
             
             <div className="mobile-only-logout">
               <button className="sidebar-logout" onClick={handleLogout} style={{ marginTop: '1rem' }}>
                 <LogOut size={16} />
-                <span>Logout ({userRole})</span>
+                <span>Logout ({userRole === 'admin' ? 'Admin' : userRole === 'editor' ? 'Editor' : 'Reader'})</span>
               </button>
             </div>
           </nav>
@@ -4733,7 +5434,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
         <div className="sidebar-bottom desktop-only-logout">
           <button className="sidebar-logout" onClick={handleLogout}>
             <LogOut size={16} />
-            <span>Logout ({userRole})</span>
+            <span>Logout ({userRole === 'admin' ? 'Admin' : userRole === 'editor' ? 'Editor' : 'Reader'})</span>
           </button>
         </div>
       </aside>
@@ -4743,84 +5444,179 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
         <header className="header" style={{ justifyContent: 'space-between', width: '100%' }}>
           <div className="title-group">
             <h1>
-              {activePage === 'raw_files' && 'Raw Files Management'}
-              {activePage === 'reco' && 'Sales Reconciliation'}
-              {activePage === 'finance' && 'Finance & Net Realization'}
-                {activePage === 'dashboard' && 'Sales Overview'}
-              {activePage === 'trends' && 'Performance Trends'}
-              {activePage === 'insights' && 'Top Performers & Insights'}
-              {activePage === 'product_level' && 'Product Level Analysis'}
-              {activePage === 'intelli_report' && 'Get Report'}
-              {activePage === 'goals' && 'Target & Goal Tracking'}
-              {activePage === 'inventory' && 'Merchandising Corner'}
-              {activePage === 'previous_years' && 'Previous Years Performance'}
+              {isReaderWithoutSections || isCurrentViewDenied ? 'Access Restricted' : (
+                <>
+                  {activePage === 'user_management' && userRole === 'admin' && 'User Management'}
+                  {activePage === 'raw_files' && canOperate && 'Raw Files Management'}
+                  {activePage === 'reco' && canOperate && 'Sales Reconciliation'}
+                  {activePage === 'finance' && 'Finance & Net Realization'}
+                  {activePage === 'dashboard' && 'Sales Overview'}
+                  {activePage === 'trends' && 'Performance Trends'}
+                  {activePage === 'insights' && 'Top Performers & Insights'}
+                  {activePage === 'product_level' && 'Product Level Analysis'}
+                  {activePage === 'intelli_report' && 'Get Report'}
+                  {activePage === 'goals' && 'Target & Goal Tracking'}
+                  {activePage === 'inventory' && 'Merchandising Corner'}
+                  {activePage === 'previous_years' && 'Previous Years Performance'}
+                </>
+              )}
             </h1>
-            <p>Real-time insights from your daily reports</p>
+            <p>
+              {activePage === 'user_management' && userRole === 'admin'
+                ? 'Manage user accounts, roles, section permissions, and access audit logs'
+                : 'Real-time insights from your daily reports'}
+            </p>
           </div>
           <div className="user-profile" style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
             {/* Box 1: Last Updated */}
-            <div style={{
-              padding: '0.42rem 0.85rem',
-              background: 'rgba(255, 255, 255, 0.04)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              borderRadius: '8px',
-              color: 'var(--text-secondary, #9a9a9a)',
-              fontSize: '0.8rem',
-              fontWeight: 500,
-              whiteSpace: 'nowrap',
-              letterSpacing: '0.2px'
-            }}>
-              Last updated: {lastSyncTime ? `${lastSyncTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '12:01 AM'}
-            </div>
-
-            {/* Box 2: Refresh Button (5-min cooldown restriction matching UI) */}
-            <button
-              onClick={handleTriggerSync}
-              disabled={isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)}
-              style={{
-                padding: '0.42rem 0.95rem',
-                background: isSyncing 
-                  ? 'rgba(186, 84, 245, 0.2)' 
-                  : hasPendingUpdate 
-                    ? 'linear-gradient(135deg, #00f2c4 0%, #1d8cf8 100%)' 
-                    : (cooldownSeconds > 0)
-                      ? 'rgba(186, 84, 245, 0.12)'
-                      : 'linear-gradient(135deg, #ba54f5 0%, #8965e0 100%)',
-                color: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate))
-                  ? 'rgba(255, 255, 255, 0.35)'
-                  : hasPendingUpdate ? '#1d213b' : '#ffffff',
-                border: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate))
-                  ? '1px solid rgba(255, 255, 255, 0.08)'
-                  : hasPendingUpdate ? '1px solid rgba(0, 242, 196, 0.5)' : '1px solid rgba(186, 84, 245, 0.4)',
+            {!isReaderWithoutSections && (
+              <div style={{
+                padding: '0.42rem 0.85rem',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
                 borderRadius: '8px',
+                color: 'var(--text-secondary, #9a9a9a)',
                 fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'not-allowed' : 'pointer',
-                opacity: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 0.5 : 1,
-                filter: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'blur(0.5px)' : 'none',
-                boxShadow: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'none' : '0 2px 10px rgba(186, 84, 245, 0.3)',
-                transition: 'all 0.3s ease',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              {isSyncing 
-                ? 'Updating...' 
-                : hasPendingUpdate 
-                  ? 'New Data Ready (Refresh)' 
-                  : cooldownSeconds > 0 
-                    ? `Refresh (${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')})` 
-                    : 'Refresh'}
-            </button>
+                fontWeight: 500,
+                whiteSpace: 'nowrap',
+                letterSpacing: '0.2px'
+              }}>
+                Last updated: {lastSyncTime ? `${lastSyncTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '12:01 AM'}
+              </div>
+            )}
 
-            <div className="glowing-text-avatar">
+            {/* Box 2: Operational Sync / Refresh Button (Admin & Editor; Hidden for Readers) */}
+            {canOperate && (
+              <button
+                onClick={handleTriggerSync}
+                disabled={isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)}
+                style={{
+                  padding: '0.42rem 0.95rem',
+                  background: isSyncing 
+                    ? 'rgba(186, 84, 245, 0.2)' 
+                    : hasPendingUpdate 
+                      ? 'linear-gradient(135deg, #00f2c4 0%, #1d8cf8 100%)' 
+                      : (cooldownSeconds > 0)
+                        ? 'rgba(186, 84, 245, 0.12)'
+                        : 'linear-gradient(135deg, #ba54f5 0%, #8965e0 100%)',
+                  color: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate))
+                    ? 'rgba(255, 255, 255, 0.35)'
+                    : hasPendingUpdate ? '#1d213b' : '#ffffff',
+                  border: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate))
+                    ? '1px solid rgba(255, 255, 255, 0.08)'
+                    : hasPendingUpdate ? '1px solid rgba(0, 242, 196, 0.5)' : '1px solid rgba(186, 84, 245, 0.4)',
+                  borderRadius: '8px',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  cursor: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'not-allowed' : 'pointer',
+                  opacity: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 0.5 : 1,
+                  filter: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'blur(0.5px)' : 'none',
+                  boxShadow: (isSyncing || (cooldownSeconds > 0 && !hasPendingUpdate)) ? 'none' : '0 2px 10px rgba(186, 84, 245, 0.3)',
+                  transition: 'all 0.3s ease',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {isSyncing 
+                  ? 'Updating...' 
+                  : hasPendingUpdate 
+                    ? 'New Data Ready (Refresh)' 
+                    : cooldownSeconds > 0 
+                      ? `Refresh (${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, '0')})` 
+                      : 'Refresh'}
+              </button>
+            )}
+
+            <div className="glowing-text-avatar" title={authProfile?.email || (userRole === 'admin' ? ADMIN_EMAIL : userRole === 'editor' ? 'Editor' : 'Reader')}>
               <span>
-                MN
+                {userInitials}
               </span>
             </div>
           </div>
         </header>
 
-        {activePage === 'finance' ? (
+        {isReaderWithoutSections ? (
+          <div className="dashboard-content">
+            <div className="card" style={{
+              maxWidth: '560px',
+              margin: '3rem auto',
+              padding: '2.5rem',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '1rem'
+            }}>
+              <div style={{
+                width: '60px',
+                height: '60px',
+                borderRadius: '16px',
+                background: 'rgba(253, 93, 147, 0.14)',
+                border: '1px solid rgba(253, 93, 147, 0.32)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#fd5d93'
+              }}>
+                <Lock size={28} />
+              </div>
+              <h2 style={{ margin: 0, color: '#ffffff', fontSize: '1.35rem' }}>
+                No Dashboard Sections Authorized
+              </h2>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.55 }}>
+                Your account ({authProfile?.email}) is active, but no dashboard sections have been assigned yet. Please contact the administrator to grant read-only access to the sections you need.
+              </p>
+              <button className="upload-btn" onClick={handleLogout} style={{ marginTop: '0.5rem' }}>
+                Sign Out
+              </button>
+            </div>
+          </div>
+        ) : isCurrentViewDenied ? (
+          <div className="dashboard-content">
+            <div className="card" style={{
+              maxWidth: '560px',
+              margin: '3rem auto',
+              padding: '2.5rem',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '1rem'
+            }}>
+              <div style={{
+                width: '60px',
+                height: '60px',
+                borderRadius: '16px',
+                background: 'rgba(255, 141, 114, 0.14)',
+                border: '1px solid rgba(255, 141, 114, 0.32)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ff8d72'
+              }}>
+                <ShieldAlert size={28} />
+              </div>
+              <h2 style={{ margin: 0, color: '#ffffff', fontSize: '1.35rem' }}>
+                Access Denied
+              </h2>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.55 }}>
+                You do not have permission to view this section. Only dashboard sections explicitly authorized by the administrator are accessible to your account.
+              </p>
+              {firstAuthorizedSection && (
+                <button
+                  className="upload-btn"
+                  onClick={() => navigateToSection(firstAuthorizedSection, { replace: true })}
+                  style={{ marginTop: '0.5rem' }}
+                >
+                  Go to Authorized Section
+                </button>
+              )}
+            </div>
+          </div>
+        ) : activePage === 'user_management' && userRole === 'admin' ? (
+          <div className="dashboard-content">
+            <UserManagementSection adminToken={getActiveBearerToken(session)} />
+          </div>
+        ) : activePage === 'finance' && hasSectionAccess('finance') ? (
             <div className="dashboard-content">
               {/* Global Filters for Finance: Year, Month, Channel */}
               <div className="filters-container" style={{ marginBottom: '1.5rem' }}>
@@ -4870,7 +5666,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 onCancellationUpload={fetchData}
               />
             </div>
-          ) : activePage === 'raw_files' && userRole === 'admin' ? (
+          ) : activePage === 'raw_files' && canOperate ? (
           <div className="dashboard-content">
             <div className="dashboard-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', marginBottom: '2rem' }}>
               <div className="card" style={{ marginBottom: 0 }}>
@@ -5866,7 +6662,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               </>
             )}
           </div>
-        ) : activePage === 'reco' && userRole === 'admin' ? (
+        ) : activePage === 'reco' && canOperate ? (
           <div className="dashboard-content">
             <div className="card" style={{ marginBottom: '2rem', padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -6284,7 +7080,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                             <td>
                               {item.poRecommendation > 0 ? (
                                 <button 
-                                  onClick={() => setActivePoItem(item)}
+                                  onClick={canOperate ? () => setActivePoItem(item) : undefined}
+                                  title={canOperate ? 'Click to raise PO email' : 'Read-only PO recommendation'}
                                   style={{
                                     background: item.alertLevel === 'danger' ? 'rgba(186, 84, 245, 0.15)' :
                                                 item.alertLevel === 'red' ? 'rgba(244, 67, 54, 0.15)' :
@@ -6304,7 +7101,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                                     fontWeight: 700,
                                     display: 'inline-flex',
                                     alignItems: 'center',
-                                    cursor: 'pointer',
+                                    cursor: canOperate ? 'pointer' : 'default',
                                     boxShadow: item.alertLevel === 'danger' ? '0 0 10px rgba(186, 84, 245, 0.1)' : 'none',
                                     transition: 'all 0.2s ease',
                                     outline: 'none'
@@ -6386,8 +7183,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               )}
             </div>
 
-            {/* PO Mail Confirmation Modal */}
-            {activePoItem && (
+            {/* PO Mail Confirmation Modal (Admin & Editor) */}
+            {canOperate && activePoItem && (
               <div style={{
                 position: 'fixed',
                 top: 0,
@@ -6572,11 +7369,11 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             <FileText size={64} />
             <h2>No Data Available</h2>
             <p>
-              {userRole === 'admin' 
+              {canOperate 
                 ? "Please go to the Raw Files section to upload your first sales report."
                 : "No data has been uploaded yet. Please contact an Administrator."}
             </p>
-            {userRole === 'admin' && (
+            {canOperate && (
               <button className="upload-btn" style={{ marginTop: '1rem' }} onClick={() => setActivePage('raw_files')}>
                 Go to Raw Files
               </button>
@@ -6742,18 +7539,20 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                       )}
                     </div>
 
-                    {/* Download Excel Report Button */}
-                    <button
-                      type="button"
-                      id="download-excel-report-btn"
-                      className="download-excel-report-btn"
-                      onClick={handleDownloadExcelReport}
-                      disabled={isExportingExcel}
-                      title="Download complete, professionally formatted multi-sheet Excel sales report"
-                    >
-                      <FileSpreadsheet size={16} />
-                      <span>{isExportingExcel ? 'Exporting Report...' : 'Download Excel Report'}</span>
-                    </button>
+                    {/* Download Excel Report Button (requires Get Report authorization) */}
+                    {hasSectionAccess('intelli_report') && (
+                      <button
+                        type="button"
+                        id="download-excel-report-btn"
+                        className="download-excel-report-btn"
+                        onClick={handleDownloadExcelReport}
+                        disabled={isExportingExcel}
+                        title="Download complete, professionally formatted multi-sheet Excel sales report"
+                      >
+                        <FileSpreadsheet size={16} />
+                        <span>{isExportingExcel ? 'Exporting Report...' : 'Download Excel Report'}</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -8034,10 +8833,10 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                           <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 500 }}>Select Financial Year</label>
                           <CustomSelect 
-                            value={selectedReportFY === 'FY25' ? 'FY25 (2024-25)' : 'FY26 (2025-26)'} 
-                            options={['FY25 (2024-25)', 'FY26 (2025-26)']} 
+                            value={selectedReportFY === 'FY25' && hasSectionAccess('previous_years') ? 'FY25 (2024-25)' : 'FY26 (2025-26)'} 
+                            options={hasSectionAccess('previous_years') ? ['FY25 (2024-25)', 'FY26 (2025-26)'] : ['FY26 (2025-26)']} 
                             onChange={(val) => {
-                              setSelectedReportFY(val.startsWith('FY25') ? 'FY25' : 'FY26');
+                              setSelectedReportFY(val.startsWith('FY25') && hasSectionAccess('previous_years') ? 'FY25' : 'FY26');
                             }} 
                             placeholder="Select Year" 
                           />

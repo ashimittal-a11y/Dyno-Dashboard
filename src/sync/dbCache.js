@@ -174,3 +174,25 @@ export async function pruneOldCache(activeIds) {
     console.warn('[dbCache] Prune error:', err);
   }
 }
+
+/**
+ * Wipe all cached file datasets from IndexedDB.
+ * Called on logout or user switch to prevent cross-user data leakage.
+ */
+export async function clearFileCache() {
+  const db = await getDB();
+  if (!db) return;
+
+  try {
+    const tx = db.transaction([STORE_NAME], 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.clear();
+    await new Promise((resolve) => {
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+      tx.onabort = resolve;
+    });
+  } catch (err) {
+    console.warn('[dbCache] Clear error:', err);
+  }
+}

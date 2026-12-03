@@ -1,0 +1,412 @@
+/**
+ * Dyno Dashboard — Frontend Auth, RBAC Permissions & User Management API Client
+ */
+
+import { supabase } from '../supabaseClient';
+
+export const ADMIN_EMAIL = 'manannegi17@gmail.com';
+export const READER_SESSION_KEY = 'dyno_reader_session';
+export const ADMIN_SESSION_KEY = 'dyno_session';
+export const CACHE_USER_KEY = 'dyno_cache_user_email';
+
+export const ASSIGNABLE_ROLES = [
+  { key: 'reader', label: 'Reader (View Only)', description: 'Read-only access to individually authorized sections' },
+  { key: 'editor', label: 'Full Access (Editor)', description: 'Full operational access to all dashboard sections, uploads, edits, and reports (no User Management)' },
+];
+
+export function getRoleDisplayLabel(role) {
+  if (role === 'admin') return 'Administrator';
+  if (role === 'editor') return 'Full Access (Editor)';
+  return 'Reader (View Only)';
+}
+
+// All 9 dashboard sections eligible for per-user reader authorization (default-deny)
+export const DASHBOARD_SECTIONS = [
+  { key: 'dashboard', label: 'Dashboard', slug: '/dashboard', description: 'Sales overview KPIs, charts, and SKU performance' },
+  { key: 'finance', label: 'Finance', slug: '/finance', description: 'Gross vs Net revenue, returns, cancellations, unit economics (read-only)' },
+  { key: 'trends', label: 'Trends', slug: '/trends', description: 'Daily & monthly sales and performance trends' },
+  { key: 'insights', label: 'Insights', slug: '/insights', description: 'Top performers, channels, and category insights' },
+  { key: 'inventory', label: 'Merchandising Corner', slug: '/merchandising-corner', description: 'Inventory health, DRR, and stock cover alerts (read-only)' },
+  { key: 'product_level', label: 'Product Level', slug: '/product-level', description: 'SKU-level sales, sizes, and channel breakdown' },
+  { key: 'goals', label: 'Target & Goals', slug: '/target-goals', description: 'FY 2026-27 target vs achievement tracking' },
+  { key: 'previous_years', label: 'Previous Years', slug: '/previous-years', description: 'FY25 historical sales and comparison analytics' },
+  { key: 'intelli_report', label: 'Get Report', slug: '/get-report', description: 'Generate & download reports for authorized sections' },
+];
+
+export const ADMIN_ONLY_SECTIONS = [
+  { key: 'raw_files', label: 'Raw Files', slug: '/raw-files' },
+  { key: 'reco', label: 'Reco Section', slug: '/reco' },
+  { key: 'user_management', label: 'User Management', slug: '/user-management' },
+];
+
+export const ALL_SECTION_SLUGS = {
+  ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
+  ...Object.fromEntries(ADMIN_ONLY_SECTIONS.map((s) => [s.key, s.slug])),
+};
+
+const SLUG_TO_KEY = Object.fromEntries(
+  Object.entries(ALL_SECTION_SLUGS).map(([k, v]) => [v.toLowerCase(), k])
+);
+
+export function getPageKeyFromPath(pathname) {
+  if (!pathname || pathname === '/') return null;
+  const clean = pathname.replace(/\/+$/, '').toLowerCase();
+  if (SLUG_TO_KEY[clean]) return SLUG_TO_KEY[clean];
+  // Also accept direct key paths like /previous_years or /user_management
+  const rawKey = clean.replace(/^\//, '').replace(/-/g, '_');
+  if (ALL_SECTION_SLUGS[rawKey]) return rawKey;
+  return null;
+}
+
+export function getPathForPageKey(pageKey) {
+  return ALL_SECTION_SLUGS[pageKey] || '/dashboard';
+}
+
+export function getBackendBaseUrl() {
+  if (typeof window !== 'undefined') {
+    const h = window.location.hostname;
+    if (h === 'localhost' || h === '127.0.0.1') {
+      return 'http://localhost:5001';
+    }
+  }
+  return 'https://backend-production-bbaa.up.railway.app';
+}
+
+export function getSavedReaderSession() {
+  try {
+    const raw = localStorage.getItem(READER_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    localStorage.removeItem(READER_SESSION_KEY);
+    return null;
+  }
+}
+
+export function saveReaderSession(sessionObj) {
+  if (sessionObj) {
+    localStorage.setItem(READER_SESSION_KEY, JSON.stringify(sessionObj));
+  } else {
+    localStorage.removeItem(READER_SESSION_KEY);
+  }
+}
+
+export function getActiveBearerToken(supabaseSession) {
+  const readerSess = getSavedReaderSession();
+  if (readerSess && readerSess.token) {
+    return readerSess.token;
+  }
+  if (supabaseSession && supabaseSession.access_token) {
+    return supabaseSession.access_token;
+  }
+  try {
+    const raw = localStorage.getItem(ADMIN_SESSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.access_token) return parsed.access_token;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function getFreshBearerToken(supabaseSession = null, { forceRefresh = false } = {}) {
+  // 1. Reader / Editor backend opaque token (never uses Supabase Auth)
+  const readerSess = getSavedReaderSession();
+  if (readerSess && readerSess.token) {
+    return readerSess.token;
+  }
+
+  // 2. Administrator Supabase Auth JWT — always ensure fresh/non-expired token
+  try {
+    let activeSbSession = null;
+    if (!forceRefresh) {
+      const { data } = await supabase.auth.getSession();
+      activeSbSession = data?.session || null;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const needsRefresh =
+      forceRefresh ||
+      !activeSbSession?.access_token ||
+      (activeSbSession.expires_at && activeSbSession.expires_at <= nowSec + 60);
+
+    if (needsRefresh) {
+      let refreshedSession = null;
+      const { data: refData } = await supabase.auth.refreshSession();
+      if (refData?.session?.access_token) {
+        refreshedSession = refData.session;
+      } else {
+        // Fallback: try refresh_token stored in legacy dyno_session
+        try {
+          const raw = localStorage.getItem(ADMIN_SESSION_KEY);
+          const parsed = raw ? JSON.parse(raw) : supabaseSession;
+          if (parsed?.refresh_token) {
+            const { data: ref2 } = await supabase.auth.refreshSession({
+              refresh_token: parsed.refresh_token,
+            });
+            if (ref2?.session?.access_token) {
+              refreshedSession = ref2.session;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (refreshedSession) {
+        activeSbSession = refreshedSession;
+      }
+    }
+
+    if (activeSbSession?.access_token) {
+      try {
+        localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(activeSbSession));
+      } catch {
+        // ignore storage quota errors
+      }
+      return activeSbSession.access_token;
+    }
+  } catch {
+    // Fall through to synchronous fallback
+  }
+
+  return getActiveBearerToken(supabaseSession);
+}
+
+async function apiRequest(path, { method = 'GET', body = null, token = null } = {}) {
+  const baseUrl = getBackendBaseUrl();
+  const isReaderOrEditorToken =
+    (typeof token === 'string' && token.startsWith('dyno_r_')) ||
+    Boolean(getSavedReaderSession()?.token);
+  const isLoginPath = path === '/api/auth/login';
+
+  let authToken = token || getActiveBearerToken();
+  if (!isLoginPath && !isReaderOrEditorToken) {
+    const freshAdminTok = await getFreshBearerToken();
+    if (freshAdminTok) {
+      authToken = freshAdminTok;
+    }
+  }
+
+  const execFetch = async (bearer) => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (bearer) {
+      headers['Authorization'] = `Bearer ${bearer}`;
+    }
+    const resp = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {
+      data = { success: false, error: `HTTP ${resp.status}` };
+    }
+    return { resp, data };
+  };
+
+  let { resp, data } = await execFetch(authToken);
+
+  // If Admin JWT expired right at request time, refresh once and retry automatically
+  if (!resp.ok && resp.status === 401 && !isLoginPath && !isReaderOrEditorToken) {
+    const refreshedTok = await getFreshBearerToken(null, { forceRefresh: true });
+    if (refreshedTok && refreshedTok !== authToken) {
+      ({ resp, data } = await execFetch(refreshedTok));
+    }
+    if (!resp.ok && resp.status === 401) {
+      const err = new Error(
+        'Your administrator session has expired. Please click Logout and sign in again under Admin Mode.'
+      );
+      err.status = 401;
+      err.code = 'ADMIN_SESSION_EXPIRED';
+      throw err;
+    }
+  }
+
+  if (!resp.ok) {
+    const err = new Error(data?.error || `Request failed (${resp.status})`);
+    err.status = resp.status;
+    err.code = data?.code || 'API_ERROR';
+    throw err;
+  }
+  return data;
+}
+
+// =============================================================================
+// AUTHENTICATION APIs
+// =============================================================================
+export async function loginReader(email, password) {
+  return apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+}
+
+export async function fetchCurrentAuthProfile(token = null) {
+  return apiRequest('/api/auth/me', { method: 'GET', token });
+}
+
+export async function logoutBackendSession(token = null) {
+  try {
+    await apiRequest('/api/auth/logout', { method: 'POST', token });
+  } catch {
+    // Non-blocking logout
+  }
+}
+
+export async function changeReaderPassword(currentPassword, newPassword, token = null) {
+  return apiRequest('/api/auth/change-password', {
+    method: 'POST',
+    token,
+    body: {
+      current_password: currentPassword,
+      new_password: newPassword,
+    },
+  });
+}
+
+// =============================================================================
+// READER PERMISSION-SCOPED DATA APIs
+// =============================================================================
+export async function fetchReaderFilesMetadata({ section = null, refresh = false, token = null } = {}) {
+  const params = new URLSearchParams();
+  if (section) params.set('section', section);
+  if (refresh) params.set('refresh', 'true');
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest(`/api/reader/files${qs}`, { method: 'GET', token });
+}
+
+export async function fetchReaderFilesBatch(ids, { section = null, token = null } = {}) {
+  return apiRequest('/api/reader/files/batch', {
+    method: 'POST',
+    token,
+    body: { ids, ...(section ? { section } : {}) },
+  });
+}
+
+export async function checkReaderSectionAccess(sectionKey, token = null) {
+  return apiRequest(`/api/reader/check-access/${encodeURIComponent(sectionKey)}`, {
+    method: 'GET',
+    token,
+  });
+}
+
+// =============================================================================
+// EDITOR & ADMIN OPERATIONAL FILE MUTATION APIs (Strictly blocks Readers)
+// =============================================================================
+export async function editorInsertFile({ name, record_count, data, upload_date = null }, token = null) {
+  return apiRequest('/api/editor/files', {
+    method: 'POST',
+    token,
+    body: {
+      name,
+      record_count,
+      data,
+      ...(upload_date ? { upload_date } : {}),
+    },
+  });
+}
+
+export async function editorDeleteFile(fileId, token = null) {
+  return apiRequest(`/api/editor/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function editorDeleteFilesByPrefix(prefix, token = null) {
+  return apiRequest('/api/editor/files/delete-by-prefix', {
+    method: 'POST',
+    token,
+    body: { prefix },
+  });
+}
+
+// =============================================================================
+// ADMIN USER MANAGEMENT APIs
+// =============================================================================
+export async function adminFetchUsers({ q = '', status = '', token = null } = {}) {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (status) params.set('status', status);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return apiRequest(`/api/admin/users${qs}`, { method: 'GET', token });
+}
+
+export async function adminCreateUser(payload, token = null) {
+  return apiRequest('/api/admin/users', { method: 'POST', body: payload, token });
+}
+
+export async function adminUpdateUser(userId, payload, token = null) {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: payload,
+    token,
+  });
+}
+
+export async function adminUpdateUserPermissions(userId, permissions, token = null) {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/permissions`, {
+    method: 'PUT',
+    body: { permissions },
+    token,
+  });
+}
+
+export async function adminUpdateUserStatus(userId, status, token = null) {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
+    method: 'POST',
+    body: { status },
+    token,
+  });
+}
+
+export async function adminResetUserPassword(userId, newPassword, token = null) {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: 'POST',
+    body: { new_password: newPassword },
+    token,
+  });
+}
+
+export async function adminRevokeUserAccess(userId, deactivate = true, token = null) {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/revoke`, {
+    method: 'POST',
+    body: { deactivate },
+    token,
+  });
+}
+
+export async function adminFetchAuditLogs(limit = 100, token = null) {
+  return apiRequest(`/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`, {
+    method: 'GET',
+    token,
+  });
+}
+
+export function generateStrongPassword(length = 12) {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#$%&*!';
+  const all = upper + lower + digits + symbols;
+  const pick = (chars) => {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return chars[buf[0] % chars.length];
+  };
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < length) {
+    chars.push(pick(all));
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}

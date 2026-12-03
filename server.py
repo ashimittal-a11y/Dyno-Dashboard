@@ -6,8 +6,17 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
+import os
+from auth_routes import auth_bp, require_admin, require_editor_or_admin, require_report_permission
+
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+CORS(
+    app,
+    resources={r"/api/*": {"origins": "*"}},
+    allow_headers=["Content-Type", "Authorization"],
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+app.register_blueprint(auth_bp)
 
 @app.route('/api/generate_report', methods=['POST'])
 def generate_report():
@@ -15,6 +24,10 @@ def generate_report():
         payload = request.json
         if not payload:
             return jsonify({"error": "No JSON payload provided"}), 400
+
+        _, auth_err = require_report_permission("inventory", requested_year=payload.get('year', '2026'))
+        if auth_err:
+            return auth_err
 
         sales_list = payload.get('sales_data', [])
         inventory_map = payload.get('inventory_data', {})
@@ -240,6 +253,10 @@ def generate_weekly_business_report():
         payload = request.json
         if not payload:
             return jsonify({"error": "No JSON payload provided"}), 400
+
+        _, auth_err = require_report_permission("weekly_business", requested_year=payload.get('year', '2026'))
+        if auth_err:
+            return auth_err
 
         sales_list = payload.get('sales_data', [])
         returns_list = payload.get('returns_data', [])
@@ -473,6 +490,9 @@ def generate_weekly_business_report():
 
 @app.route('/api/send_po_email', methods=['POST'])
 def send_po_email():
+    _, auth_err = require_editor_or_admin()
+    if auth_err:
+        return auth_err
     try:
         import os
         import smtplib
@@ -550,11 +570,15 @@ def start_background_sync_worker():
     t = threading.Thread(target=loop, daemon=True)
     t.start()
 
-# Start background sync worker for today's orders
-start_background_sync_worker()
+# Start background sync worker for today's orders (can be disabled for isolated local testing)
+if os.environ.get('DYNO_DISABLE_BACKGROUND_SYNC', '0') != '1':
+    start_background_sync_worker()
 
 @app.route('/api/sync', methods=['GET', 'POST'])
 def trigger_realtime_sync_route():
+    _, auth_err = require_editor_or_admin()
+    if auth_err:
+        return auth_err
     try:
         res = execute_sync()
         return jsonify(res)
@@ -563,6 +587,9 @@ def trigger_realtime_sync_route():
 
 @app.route('/api/reconcile-yesterday', methods=['GET', 'POST'])
 def trigger_reconcile_yesterday_route():
+    _, auth_err = require_editor_or_admin()
+    if auth_err:
+        return auth_err
     return jsonify({
         'success': True,
         'reconciled': False,
