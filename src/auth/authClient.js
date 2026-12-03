@@ -2,7 +2,7 @@
  * Dyno Dashboard — Frontend Auth, RBAC Permissions & User Management API Client
  */
 
-import { supabase } from '../supabaseClient';
+import { supabase } from '../supabaseClient.js';
 
 export const ADMIN_EMAIL = 'manannegi17@gmail.com';
 export const READER_SESSION_KEY = 'dyno_reader_session';

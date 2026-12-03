@@ -1,0 +1,63 @@
+-- =============================================================================
+-- PROPOSAL ONLY — DO NOT EXECUTE WITHOUT EXPLICIT ADMINISTRATOR APPROVAL
+-- Dyno Dashboard — DYNO 2.0 Phase 2A.2 Cross-Service Sync Locks & Upload Metadata
+-- =============================================================================
+--
+-- PURPOSE:
+--   1. Provide a cross-service distributed lease table (`public.sync_locks`) and
+--      run history table (`public.sync_runs`) in Supabase PostgreSQL so multiple
+--      Railway workers, restarts, or manual `/api/sync` calls can NEVER run
+--      concurrently or insert duplicate `[REALTIME_SYNC]` files.
+--   2. Provide a non-destructive `public.upload_checksums` ledger for cross-user
+--      Sales & Returns file checksum validation and duplicate upload warnings.
+--
+-- SAFETY:
+--   Purely additive (`CREATE TABLE IF NOT EXISTS`). Does NOT alter, delete, or
+--   modify existing `public.uploaded_files` rows or any historical business data.
+--
+-- =============================================================================
+
+-- CREATE TABLE IF NOT EXISTS public.sync_locks (
+--     lock_name TEXT PRIMARY KEY,
+--     owner_id TEXT NOT NULL,
+--     acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--     expires_at TIMESTAMPTZ NOT NULL,
+--     metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+-- );
+--
+-- CREATE TABLE IF NOT EXISTS public.sync_runs (
+--     run_id UUID PRIMARY KEY,
+--     lock_name TEXT NOT NULL,
+--     status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'skipped')),
+--     payload_checksum TEXT NULL,
+--     orders_count INTEGER NOT NULL DEFAULT 0,
+--     rows_count INTEGER NOT NULL DEFAULT 0,
+--     duplicates_removed INTEGER NOT NULL DEFAULT 0,
+--     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--     finished_at TIMESTAMPTZ NULL,
+--     error_type TEXT NULL
+-- );
+--
+-- CREATE INDEX IF NOT EXISTS idx_sync_runs_lock_finished
+--     ON public.sync_runs (lock_name, finished_at DESC);
+--
+-- CREATE TABLE IF NOT EXISTS public.upload_checksums (
+--     id UUID PRIMARY KEY,
+--     upload_type TEXT NOT NULL CHECK (upload_type IN ('sales', 'returns', 'inventory', 'cancellations', 'launch_dates')),
+--     file_name TEXT NOT NULL,
+--     file_checksum TEXT NOT NULL,
+--     payload_checksum TEXT NULL,
+--     row_count INTEGER NOT NULL DEFAULT 0,
+--     date_start DATE NULL,
+--     date_end DATE NULL,
+--     uploaded_by TEXT NOT NULL,
+--     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-- );
+--
+-- CREATE INDEX IF NOT EXISTS idx_upload_checksums_file_hash
+--     ON public.upload_checksums (file_checksum);
+--
+-- -- Admin/Service-Role Only RLS on all 3 operational tables
+-- ALTER TABLE public.sync_locks ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.sync_runs ENABLE ROW LEVEL SECURITY;
+-- ALTER TABLE public.upload_checksums ENABLE ROW LEVEL SECURITY;

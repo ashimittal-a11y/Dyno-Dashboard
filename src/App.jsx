@@ -8,7 +8,8 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
+import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
+import { analyzeUploadDuplicates, computeFileChecksum, recordUploadedFileChecksum } from './sync/uploadDuplicateDetector.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
@@ -734,6 +735,14 @@ function App() {
   const [validationModal, setValidationModal] = useState({
     isOpen: false,
     missingColumns: [],
+    onConfirm: null,
+    onCancel: null
+  });
+
+  // Phase 2A.2: Sales & Returns Upload Duplicate Preview Modal State
+  const [duplicateUploadModal, setDuplicateUploadModal] = useState({
+    isOpen: false,
+    report: null,
     onConfirm: null,
     onCancel: null
   });
@@ -2347,9 +2356,11 @@ Dyno Dashboard Auto-Mail`
   };
 
   const data = useMemo(() => {
+    const excludeConfigArchives = isExcludeConfigArchivesEnabled();
     return uploadedFiles
       .filter(file => 
         !isExcludedDailySyncFile(file.name) &&
+        !(excludeConfigArchives && isExcludedConfigArchiveFile(file.name)) &&
         !(file.name || '').startsWith('[RETURN]') && 
         !(file.name || '').startsWith('[INVENTORY]') &&
         !(file.name || '').startsWith('[LAUNCH_DATES]') &&
@@ -2790,6 +2801,8 @@ Dyno Dashboard Auto-Mail`
         const priceVal = normalizedRow.new_sp || normalizedRow.newsp || normalizedRow.total_selling_price || normalizedRow.totalsellingprice || normalizedRow.price || 0;
         const parsedPriceVal = parseFloat(priceVal) || 0;
 
+        const orderItemCodeVal = normalizedRow.order_item_code || normalizedRow.sale_order_item_code || normalizedRow.orderitemcode || null;
+
         return {
           parsedDate: dateObj ? dateObj.toISOString() : null,
           monthName,
@@ -2801,19 +2814,59 @@ Dyno Dashboard Auto-Mail`
           channel_name: normalizeChannelName(normalizedRow.channel_name || normalizedRow.channelname || normalizedRow.channel),
           categories: resolveCategory(normalizedRow.categories || normalizedRow.category, normalizedRow.item_color || normalizedRow.barcode, normalizedRow.item_color || normalizedRow.itemcolor),
           item_color: normalizedRow.item_color || normalizedRow.itemcolor || normalizedRow.barcode || 'Unknown',
-          item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown'
+          item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown',
+          ...(orderItemCodeVal ? { orderItemCode: String(orderItemCodeVal).trim() } : {})
         };
       });
 
       const missingColumns = validateSalesData(parsedData);
+
+      const proceedWithDuplicatePreview = async () => {
+        const fileChecksum = await computeFileChecksum(file);
+        const dupReport = analyzeUploadDuplicates({
+          fileName: file.name,
+          fileChecksum,
+          candidateRows: normalizedData,
+          existingFiles: uploadedFiles,
+          existingRows: data,
+          uploadType: 'sales'
+        });
+
+        const executeSave = async () => {
+          await saveSalesDataToDb(normalizedData, file, targetElement);
+          recordUploadedFileChecksum({
+            checksum: fileChecksum,
+            fileName: file.name,
+            uploadType: 'sales',
+            rowCount: normalizedData.length
+          });
+        };
+
+        if (dupReport.hasPotentialDuplicates) {
+          setDuplicateUploadModal({
+            isOpen: true,
+            report: dupReport,
+            onConfirm: () => {
+              setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+              executeSave();
+            },
+            onCancel: () => {
+              targetElement.value = null;
+              setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+            }
+          });
+          return;
+        }
+        await executeSave();
+      };
 
       if (missingColumns.length > 0) {
         setValidationModal({
           isOpen: true,
           missingColumns,
           onConfirm: () => {
-            saveSalesDataToDb(normalizedData, file, targetElement);
             setValidationModal(prev => ({ ...prev, isOpen: false }));
+            proceedWithDuplicatePreview();
           },
           onCancel: () => {
             targetElement.value = null;
@@ -2823,7 +2876,7 @@ Dyno Dashboard Auto-Mail`
         return;
       }
 
-      saveSalesDataToDb(normalizedData, file, targetElement);
+      await proceedWithDuplicatePreview();
     };
     reader.readAsBinaryString(file);
   };
@@ -3417,6 +3470,8 @@ Dyno Dashboard Auto-Mail`
           const returnPriceVal = parseFloat(normalizedRow.total || normalizedRow.unit_price || normalizedRow.sales || normalizedRow.price || 0) || 0;
           const returnTotalVal = parseFloat(normalizedRow.total || returnPriceVal || 0) || 0;
 
+        const returnOrderItemCode = normalizedRow.order_item_code || normalizedRow.sale_order_item_code || normalizedRow.orderitemcode || null;
+
         return {
           parsedDate: dateObj ? dateObj.toISOString() : null,
           monthName,
@@ -3430,49 +3485,86 @@ Dyno Dashboard Auto-Mail`
             return_type: returnTypeVal,
             price: returnPriceVal,
             total: returnTotalVal,
-            is_return: true
+            is_return: true,
+            ...(returnOrderItemCode ? { orderItemCode: String(returnOrderItemCode).trim() } : {})
         };
       });
 
-      const chunkSize = 1000;
-      const chunks = [];
-      for (let i = 0; i < normalizedData.length; i += chunkSize) {
-        chunks.push(normalizedData.slice(i, i + chunkSize));
-      }
-
-      setIsLoading(true);
-      let success = true;
-      let errorMessage = "";
-
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        const newFileEntry = {
-          name: chunks.length > 1 ? `[RETURN] ${file.name} (Part ${i + 1}/${chunks.length})` : `[RETURN] ${file.name}`,
-          record_count: chunk.length,
-          data: chunk
-        };
-
-        const { error } = await insertFileEntryAuthorized(newFileEntry);
-        if (error) {
-          console.error("Upload chunk error:", error);
-          success = false;
-          errorMessage = error.message;
-          break;
+      const executeReturnUpload = async (fileChecksum) => {
+        const chunkSize = 1000;
+        const chunks = [];
+        for (let i = 0; i < normalizedData.length; i += chunkSize) {
+          chunks.push(normalizedData.slice(i, i + chunkSize));
         }
-        
-        if (i < chunks.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 300));
+
+        setIsLoading(true);
+        let success = true;
+        let errorMessage = "";
+
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const newFileEntry = {
+            name: chunks.length > 1 ? `[RETURN] ${file.name} (Part ${i + 1}/${chunks.length})` : `[RETURN] ${file.name}`,
+            record_count: chunk.length,
+            data: chunk
+          };
+
+          const { error } = await insertFileEntryAuthorized(newFileEntry);
+          if (error) {
+            console.error("Upload chunk error:", error);
+            success = false;
+            errorMessage = error.message;
+            break;
+          }
+          
+          if (i < chunks.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+          }
         }
+
+        setIsLoading(false);
+        e.target.value = null;
+
+        if (success) {
+          recordUploadedFileChecksum({
+            checksum: fileChecksum,
+            fileName: file.name,
+            uploadType: 'returns',
+            rowCount: normalizedData.length
+          });
+          fetchData();
+        } else {
+          alert(`Error saving file to database: ${errorMessage}`);
+        }
+      };
+
+      const fileChecksum = await computeFileChecksum(file);
+      const dupReport = analyzeUploadDuplicates({
+        fileName: file.name,
+        fileChecksum,
+        candidateRows: normalizedData,
+        existingFiles: uploadedFiles,
+        existingRows: returnData,
+        uploadType: 'returns'
+      });
+
+      if (dupReport.hasPotentialDuplicates) {
+        setDuplicateUploadModal({
+          isOpen: true,
+          report: dupReport,
+          onConfirm: () => {
+            setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+            executeReturnUpload(fileChecksum);
+          },
+          onCancel: () => {
+            e.target.value = null;
+            setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+          }
+        });
+        return;
       }
 
-      setIsLoading(false);
-      e.target.value = null;
-
-      if (success) {
-        fetchData();
-      } else {
-        alert(`Error saving file to database: ${errorMessage}`);
-      }
+      await executeReturnUpload(fileChecksum);
     };
     reader.readAsBinaryString(file);
   };
@@ -9539,6 +9631,104 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 }}
               >
                 Yes, Go Ahead
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2A.2: Sales & Returns Upload Duplicate Preview Modal */}
+      {duplicateUploadModal.isOpen && duplicateUploadModal.report && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '100%',
+          background: 'rgba(0, 0, 0, 0.72)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          zIndex: 10000,
+          padding: '1rem'
+        }}>
+          <div className="card" style={{
+            width: '100%',
+            maxWidth: '580px',
+            padding: '2rem',
+            background: 'rgba(30, 30, 47, 0.98)',
+            border: '1px solid rgba(255, 193, 7, 0.35)',
+            borderRadius: '16px',
+            boxShadow: '0 10px 40px rgba(0, 0, 0, 0.5)'
+          }}>
+            <h3 style={{ color: '#ffd54f', margin: '0 0 0.5rem 0', fontSize: '1.25rem', fontWeight: 700 }}>
+              Potential Duplicate Upload Detected
+            </h3>
+            <p style={{ color: 'var(--text-secondary)', margin: '0 0 1rem 0', fontSize: '0.88rem' }}>
+              Review the duplicate analysis for <strong>{duplicateUploadModal.report.fileName}</strong> ({duplicateUploadModal.report.rowCount} rows) before saving. Historical records will not be altered automatically.
+            </p>
+
+            <div style={{
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: '10px',
+              padding: '0.9rem 1rem',
+              marginBottom: '1rem',
+              fontSize: '0.82rem',
+              color: '#e2e8f0',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.5rem'
+            }}>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Upload Type:</span> <strong>{duplicateUploadModal.report.uploadType.toUpperCase()}</strong></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Checksum (SHA-256):</span> <code>{(duplicateUploadModal.report.fileChecksum || '').slice(0, 12)}...</code></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Confirmed Dup Lines:</span> <strong>{duplicateUploadModal.report.confirmedDuplicateLineCount}</strong></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Overlapping Dates:</span> <strong>{duplicateUploadModal.report.overlappingDates.length}</strong></div>
+              {duplicateUploadModal.report.missingOrderIdCount > 0 && (
+                <div style={{ gridColumn: '1 / -1', color: '#ffb74d' }}>
+                  Ambiguous rows (no order-line ID): <strong>{duplicateUploadModal.report.missingOrderIdCount}</strong> (repeated SKUs preserved)
+                </div>
+              )}
+            </div>
+
+            <ul style={{ margin: '0 0 1.25rem 0', paddingLeft: '1.25rem', color: '#f8fafc', fontSize: '0.86rem', lineHeight: 1.55 }}>
+              {duplicateUploadModal.report.warnings.map((w, i) => (
+                <li key={i} style={{ marginBottom: '0.35rem' }}>{w}</li>
+              ))}
+            </ul>
+
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+              <button
+                onClick={duplicateUploadModal.onCancel}
+                className="toggle-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel Upload
+              </button>
+              <button
+                onClick={duplicateUploadModal.onConfirm}
+                className="upload-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Proceed Anyway
               </button>
             </div>
           </div>

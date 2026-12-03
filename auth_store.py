@@ -222,6 +222,10 @@ def classify_uploaded_file(file_name):
     upper = name.upper()
     if upper.startswith("[DAILY_SYNC]") or "[DAILY_SYNC]" in upper:
         return "excluded"
+    # Phase 2A.2: Narrowly exclude non-sales [CONFIG] archive files ONLY when feature flag is enabled
+    from data_integrity import is_config_archive_file, is_exclude_config_archives_enabled
+    if is_exclude_config_archives_enabled() and is_config_archive_file(name):
+        return "excluded_config"
     if name.startswith("[CANCELLATION]"):
         return "cancellations"
     if name.startswith("[INVENTORY]"):

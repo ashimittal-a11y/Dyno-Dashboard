@@ -755,15 +755,56 @@ def uniware_integration_status():
         return err_resp
     try:
         from sync_worker import is_uniware_configured, is_isolated_local_mode
+        from data_integrity import is_exclude_config_archives_enabled, is_sync_reliability_enabled
         return jsonify({
             "success": True,
             "backend_only": True,
             "configured": bool(is_uniware_configured()),
             "isolated_mode": bool(is_isolated_local_mode()),
             "cancellation_sync_enabled": False,
+            "feature_flags": {
+                "exclude_config_archives": bool(is_exclude_config_archives_enabled()),
+                "sync_reliability": bool(is_sync_reliability_enabled()),
+            },
         }), 200
     except Exception as e:
         return _safe_server_error("uniware_integration_status", e, code="INTERNAL_ERROR", user_message="Failed to inspect integration status.")
+
+
+# Read-only duplicate upload preview endpoint for Sales & Returns uploads (Admin & Editor only)
+@auth_bp.route("/api/editor/uploads/check-duplicate", methods=["POST"])
+def editor_check_upload_duplicate():
+    _, err_resp = require_editor_or_admin()
+    if err_resp:
+        return err_resp
+    payload = request.get_json(silent=True) or {}
+    file_name = str(payload.get("file_name") or "").strip()
+    file_checksum = str(payload.get("file_checksum") or "").strip()
+    upload_type = str(payload.get("upload_type") or "sales").strip().lower()
+    candidate_rows = payload.get("rows")
+    existing_files_meta = payload.get("existing_files_meta")
+    existing_rows = payload.get("existing_rows")
+
+    if not file_name:
+        return _error_response("File name is required.", code="VALIDATION_ERROR", status=400)
+    if upload_type not in ("sales", "returns"):
+        return _error_response("upload_type must be 'sales' or 'returns'.", code="VALIDATION_ERROR", status=400)
+    if not isinstance(candidate_rows, list):
+        return _error_response("rows must be a list.", code="VALIDATION_ERROR", status=400)
+
+    try:
+        from data_integrity import check_upload_duplicates
+        report = check_upload_duplicates(
+            file_name=file_name,
+            file_checksum=file_checksum,
+            candidate_rows=candidate_rows,
+            existing_files_meta=existing_files_meta if isinstance(existing_files_meta, list) else [],
+            existing_rows=existing_rows if isinstance(existing_rows, list) else [],
+            upload_type=upload_type,
+        )
+        return jsonify({"success": True, "report": report}), 200
+    except Exception as e:
+        return _safe_server_error("editor_check_upload_duplicate", e, code="VALIDATION_ERROR", user_message="Failed to analyze upload duplicates.")
 
 
 # Explicitly reject any legacy browser-proxy Uniware paths if routed to backend

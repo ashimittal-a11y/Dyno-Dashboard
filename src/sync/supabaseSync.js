@@ -38,6 +38,25 @@ export function isExcludedDailySyncFile(fileName) {
   return /^\[DAILY_SYNC\]/i.test(trimmed) || trimmed.toUpperCase().includes('[DAILY_SYNC]');
 }
 
+/**
+ * Phase 2A.2: Narrowly identifies non-sales [CONFIG] archive/configuration files
+ * (e.g. "[CONFIG] duplicate archive [REALTIME_SYNC] 03 Dec 2026 ...").
+ * Exclusion is DISABLED by default behind VITE_EXCLUDE_CONFIG_ARCHIVES until approved.
+ */
+export function isExcludedConfigArchiveFile(fileName) {
+  if (!fileName || typeof fileName !== 'string') return false;
+  const trimmed = fileName.trim();
+  return /^\[CONFIG\]/i.test(trimmed);
+}
+
+export function isExcludeConfigArchivesEnabled() {
+  try {
+    return String(import.meta?.env?.VITE_EXCLUDE_CONFIG_ARCHIVES || 'false').toLowerCase() === 'true';
+  } catch {
+    return false;
+  }
+}
+
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 export function getLastSyncTime() {

@@ -625,6 +625,28 @@ def execute_sync():
         raise PermissionError(
             "Live production Uniware synchronization is blocked in isolated local development mode."
         )
+    from data_integrity import is_sync_reliability_enabled
+    from sync_reliability import get_sync_lease_store
+    _lease_store = get_sync_lease_store() if is_sync_reliability_enabled() else None
+    _lease_owner = None
+    if _lease_store is not None:
+        _acquired, _lease = _lease_store.acquire(lock_name="realtime_sales_sync")
+        if not _acquired:
+            return {
+                "success": True,
+                "skipped": True,
+                "code": "SYNC_IN_PROGRESS",
+                "reason": "Synchronization is already in progress by another worker.",
+            }
+        _lease_owner = _lease["owner_id"]
+    try:
+        return _execute_sync_unlocked()
+    finally:
+        if _lease_store is not None and _lease_owner:
+            _lease_store.release("realtime_sales_sync", _lease_owner)
+
+
+def _execute_sync_unlocked():
     timestamp = datetime.now(timezone.utc).isoformat()
     print(f"\n[{timestamp}] [Python Sync] Checking real-time sync for today...")
 
@@ -687,6 +709,11 @@ def execute_sync():
     print(f"[Python Sync] Fetched {len(orders)} order details.")
 
     rows = transform_all_orders(orders)
+    from data_integrity import deduplicate_order_lines, is_sync_reliability_enabled
+    if is_sync_reliability_enabled():
+        rows, dedup_stats = deduplicate_order_lines(rows)
+        if dedup_stats["duplicates_removed"] > 0:
+            print(f"[Python Sync] Removed {dedup_stats['duplicates_removed']} duplicate order line(s) by orderItemCode.")
     print(f"[Python Sync] Generated {len(rows)} normalized rows.")
 
     # Save/upsert to Supabase
@@ -728,6 +755,144 @@ def execute_sync():
             print(f"[Python Sync] Successfully inserted '{file_name}' ({len(rows)} rows) in Supabase!")
 
     return {"success": True, "orders": len(orders), "rows": len(rows)}
+
+def execute_sync_pipeline(
+    fetch_orders_fn,
+    persist_rows_fn,
+    lease_store=None,
+    lock_name="realtime_sales_sync",
+    lock_ttl_seconds=600,
+    max_retries=3,
+    retry_base_delay=0.5,
+    sleep_fn=time.sleep,
+    file_name=None,
+):
+    """
+    Phase 2A.2 Reliable & Idempotent Synchronization Pipeline:
+    1. Acquires cross-process synchronization lease (rejects concurrent overlapping runs cleanly).
+    2. Fetches orders using bounded exponential-backoff retry & timeout recovery.
+    3. Normalizes orders via existing `transform_all_orders` (unchanged pricing & channel logic).
+    4. Deduplicates confirmed duplicate order lines by `orderItemCode` (preserving repeated SKUs).
+    5. Computes canonical SHA-256 payload checksum — skips redundant writes when identical to last run.
+    6. Always releases lease in `finally` (and stale leases auto-expire on crash/interruption).
+    """
+    import uuid
+    from data_integrity import compute_rows_checksum, deduplicate_order_lines
+    from sync_reliability import execute_with_retry, get_sync_lease_store
+
+    store = lease_store or get_sync_lease_store()
+    run_id = uuid.uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat()
+    target_name = file_name or get_today_realtime_file_name()
+
+    acquired, lease = store.acquire(lock_name=lock_name, ttl_seconds=lock_ttl_seconds)
+    if not acquired:
+        return {
+            "success": True,
+            "skipped": True,
+            "code": "SYNC_IN_PROGRESS",
+            "reason": "Synchronization is already in progress by another worker.",
+            "active_lock_owner": lease.get("owner_id"),
+            "lock_expires_at": lease.get("expires_at"),
+        }
+
+    owner_id = lease["owner_id"]
+    store.record_run(run_id, lock_name, status="running", started_at=started_at)
+    try:
+        orders, fetch_attempts = execute_with_retry(
+            fetch_orders_fn,
+            max_retries=max_retries,
+            base_delay=retry_base_delay,
+            sleep_fn=sleep_fn,
+        )
+        orders = orders or []
+        if not orders:
+            finished_at = datetime.now(timezone.utc).isoformat()
+            store.record_run(run_id, lock_name, status="succeeded", checksum=None, orders=0, rows=0, dups=0, started_at=started_at, finished_at=finished_at)
+            return {
+                "success": True,
+                "orders": 0,
+                "rows": 0,
+                "duplicates_removed": 0,
+                "attempts": fetch_attempts,
+                "idempotent_noop": False,
+            }
+
+        raw_rows = transform_all_orders(orders)
+        deduped_rows, dedup_stats = deduplicate_order_lines(raw_rows)
+        payload_checksum = compute_rows_checksum(deduped_rows)
+
+        prev_checksum = store.get_last_successful_checksum(lock_name=lock_name)
+        if prev_checksum and prev_checksum == payload_checksum:
+            finished_at = datetime.now(timezone.utc).isoformat()
+            store.record_run(
+                run_id,
+                lock_name,
+                status="succeeded",
+                checksum=payload_checksum,
+                orders=len(orders),
+                rows=len(deduped_rows),
+                dups=dedup_stats["duplicates_removed"],
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+            return {
+                "success": True,
+                "idempotent_noop": True,
+                "file_name": target_name,
+                "orders": len(orders),
+                "rows": len(deduped_rows),
+                "duplicates_removed": dedup_stats["duplicates_removed"],
+                "missing_id_count": dedup_stats["missing_id_count"],
+                "checksum": payload_checksum,
+                "attempts": fetch_attempts,
+            }
+
+        persist_result, persist_attempts = execute_with_retry(
+            lambda: persist_rows_fn(target_name, deduped_rows, payload_checksum),
+            max_retries=max_retries,
+            base_delay=retry_base_delay,
+            sleep_fn=sleep_fn,
+        )
+        finished_at = datetime.now(timezone.utc).isoformat()
+        store.record_run(
+            run_id,
+            lock_name,
+            status="succeeded",
+            checksum=payload_checksum,
+            orders=len(orders),
+            rows=len(deduped_rows),
+            dups=dedup_stats["duplicates_removed"],
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        return {
+            "success": True,
+            "idempotent_noop": False,
+            "file_name": target_name,
+            "orders": len(orders),
+            "rows": len(deduped_rows),
+            "duplicates_removed": dedup_stats["duplicates_removed"],
+            "missing_id_count": dedup_stats["missing_id_count"],
+            "checksum": payload_checksum,
+            "attempts": fetch_attempts,
+            "persist_attempts": persist_attempts,
+            "persist_result": persist_result,
+        }
+    except Exception as exc:
+        finished_at = datetime.now(timezone.utc).isoformat()
+        store.record_run(
+            run_id,
+            lock_name,
+            status="failed",
+            started_at=started_at,
+            finished_at=finished_at,
+            error_type=type(exc).__name__,
+        )
+        raise
+    finally:
+        store.release(lock_name=lock_name, owner_id=owner_id)
+
 
 def audit_and_reconcile_yesterday(admin_token=None, threshold_diff=10, force=False):
     # Yesterday reconciliation disabled per user instruction. Manual Excel upload handles yesterday.
