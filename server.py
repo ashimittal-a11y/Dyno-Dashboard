@@ -57,9 +57,11 @@ CORS(
 )
 from safe_ops_routes import safe_ops_bp
 from finance_routes import finance_bp
+from intelligence_routes import intelligence_bp
 app.register_blueprint(auth_bp)
 app.register_blueprint(safe_ops_bp)
 app.register_blueprint(finance_bp)
+app.register_blueprint(intelligence_bp)
 
 @app.route('/api/generate_report', methods=['POST'])
 def generate_report():
