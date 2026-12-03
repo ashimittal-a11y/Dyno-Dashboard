@@ -81,6 +81,16 @@ def is_finance_multimonth_v2_enabled():
     return os.environ.get("DYNO_V2_FINANCE_MULTIMONTH_V2", "0").strip().lower() in ("1", "true", "yes")
 
 
+def is_pulse_official_score_enabled():
+    """DYNO_V2_PULSE_OFFICIAL_SCORE — Proposed Business Health Score remains unofficial until approved."""
+    return os.environ.get("DYNO_V2_PULSE_OFFICIAL_SCORE", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_ai_external_llm_enabled():
+    """DYNO_V2_AI_EXTERNAL_LLM — External generative AI provider strictly disabled by default."""
+    return os.environ.get("DYNO_V2_AI_EXTERNAL_LLM", "0").strip().lower() in ("1", "true", "yes")
+
+
 def get_all_feature_flags():
     """
     Single authoritative source of feature flag states shared by backend and
@@ -96,6 +106,8 @@ def get_all_feature_flags():
         "DYNO_V2_FINANCE_FILTER_ISOLATION": is_finance_filter_isolation_enabled(),
         "DYNO_V2_FINANCE_BLENDED_V2": is_finance_blended_v2_enabled(),
         "DYNO_V2_FINANCE_MULTIMONTH_V2": is_finance_multimonth_v2_enabled(),
+        "DYNO_V2_PULSE_OFFICIAL_SCORE": is_pulse_official_score_enabled(),
+        "DYNO_V2_AI_EXTERNAL_LLM": is_ai_external_llm_enabled(),
     }
 
 
