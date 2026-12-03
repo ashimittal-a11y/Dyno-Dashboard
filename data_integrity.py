@@ -61,6 +61,26 @@ def is_safe_live_dates_enabled():
     return os.environ.get("DYNO_V2_SAFE_LIVE_DATES", "0").strip().lower() in ("1", "true", "yes")
 
 
+def is_shared_finance_rules_enabled():
+    """DYNO_V2_SHARED_FINANCE_RULES — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_SHARED_FINANCE_RULES", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_finance_filter_isolation_enabled():
+    """DYNO_V2_FINANCE_FILTER_ISOLATION — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_FINANCE_FILTER_ISOLATION", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_finance_blended_v2_enabled():
+    """DYNO_V2_FINANCE_BLENDED_V2 — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_FINANCE_BLENDED_V2", "0").strip().lower() in ("1", "true", "yes")
+
+
+def is_finance_multimonth_v2_enabled():
+    """DYNO_V2_FINANCE_MULTIMONTH_V2 — Disabled by default until approved."""
+    return os.environ.get("DYNO_V2_FINANCE_MULTIMONTH_V2", "0").strip().lower() in ("1", "true", "yes")
+
+
 def get_all_feature_flags():
     """
     Single authoritative source of feature flag states shared by backend and
@@ -72,6 +92,10 @@ def get_all_feature_flags():
         "DYNO_V2_SAFE_RECO": is_safe_reco_enabled(),
         "DYNO_V2_STAGED_INVENTORY": is_staged_inventory_enabled(),
         "DYNO_V2_SAFE_LIVE_DATES": is_safe_live_dates_enabled(),
+        "DYNO_V2_SHARED_FINANCE_RULES": is_shared_finance_rules_enabled(),
+        "DYNO_V2_FINANCE_FILTER_ISOLATION": is_finance_filter_isolation_enabled(),
+        "DYNO_V2_FINANCE_BLENDED_V2": is_finance_blended_v2_enabled(),
+        "DYNO_V2_FINANCE_MULTIMONTH_V2": is_finance_multimonth_v2_enabled(),
     }
 
 

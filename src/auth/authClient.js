@@ -448,6 +448,49 @@ export async function safeFileDelete(fileId, { confirmed = true, deleteChunkGrou
   });
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2A.4: Shared Finance Rules API (Gated behind DYNO_V2_SHARED_FINANCE_RULES)
+// ---------------------------------------------------------------------------
+export async function fetchSharedFinanceRules(year = 2026, channel = null, token = null) {
+  const qs = new URLSearchParams({ year: String(year) });
+  if (channel) qs.set('channel', channel);
+  return apiRequest(`/api/finance/rules?${qs.toString()}`, { method: 'GET', token });
+}
+
+export async function fetchSharedFinanceRulesHistory(ruleId = null, limit = 100, token = null) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (ruleId) qs.set('rule_id', ruleId);
+  return apiRequest(`/api/finance/rules/history?${qs.toString()}`, { method: 'GET', token });
+}
+
+export async function createSharedFinanceRuleDraft(payload, token = null) {
+  return apiRequest('/api/finance/rules/draft', { method: 'POST', body: payload, token });
+}
+
+export async function activateSharedFinanceRule(ruleId, versionId, token = null) {
+  return apiRequest(`/api/finance/rules/${encodeURIComponent(ruleId)}/activate`, {
+    method: 'POST',
+    body: { version_id: versionId, confirmed: true },
+    token,
+  });
+}
+
+export async function rollbackSharedFinanceRule(ruleId, targetVersionNumber, reason = 'Manual rollback', token = null) {
+  return apiRequest(`/api/finance/rules/${encodeURIComponent(ruleId)}/rollback`, {
+    method: 'POST',
+    body: { target_version_number: targetVersionNumber, reason, confirmed: true },
+    token,
+  });
+}
+
+export async function compareLocalFinanceRules(localRules, effectiveYear = 2026, token = null) {
+  return apiRequest('/api/finance/rules/compare-local', {
+    method: 'POST',
+    body: { local_rules: localRules, effective_year: effectiveYear },
+    token,
+  });
+}
+
 export function generateStrongPassword(length = 12) {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';

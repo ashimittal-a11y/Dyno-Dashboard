@@ -1814,7 +1814,11 @@ Dyno Dashboard Auto-Mail`
                   status: 'CANCELLED',
                   division: resolveDivision(row.division, sku, itemColor),
                   categories: resolveCategory(row.categories || row.category, sku, itemColor),
-                  is_cancellation: true
+                  is_cancellation: true,
+                  is_manual_upload: row.is_manual_upload === true,
+                  is_confirmed_zero: row.is_confirmed_zero === true,
+                  source_file_name: row.source_file_name || file.name || '',
+                  upload_source: row.upload_source || (row.is_manual_upload === true ? 'manual_excel' : 'legacy_hydrated')
                 };
               }
               if (isRet || row.is_return) {
@@ -4048,8 +4052,8 @@ Dyno Dashboard Auto-Mail`
       const channel = normalizeChannelName(row.channel_name || row.channel || row.raw_channel) || 'OTHER';
       const fy = String(row.fy || row.year || '2026');
 
-      // For November 2026 ONLY, cancellations must be zero unless genuine manual upload exists
-      if (String(month).toLowerCase() === 'november' && fy === '2026' && !row.is_manual_upload) {
+      // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of uploaded/cached/synced rows
+      if (String(month).toLowerCase() === 'november' && fy === '2026') {
         return false;
       }
 
@@ -5940,9 +5944,23 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 cancellationData={filteredCancellationData}
                 allCancellationData={cancellationData}
                 allSalesData={data}
+                allReturnData={returnData}
+                uploadedFiles={uploadedFiles}
                 selectedMonth={selectedMonth}
                 selectedFY={selectedFY}
                 selectedChannels={selectedChannels}
+                activeFilters={{
+                  selectedFY,
+                  selectedMonth,
+                  selectedDate,
+                  startDate,
+                  endDate,
+                  selectedChannels,
+                  selectedDivision,
+                  selectedCategories,
+                  selectedGenders,
+                }}
+                backendFeatures={backendFeatures}
                 userRole={userRole}
                 getChannelColor={getChannelColor}
                 onReturnUpload={handleReturnUpload}
