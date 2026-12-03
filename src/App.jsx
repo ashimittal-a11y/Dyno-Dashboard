@@ -23,6 +23,12 @@ const MerchandisingIntelligencePanel = lazy(() => import('./components/Merchandi
 const Product360Panel = lazy(() => import('./components/Product360Panel.jsx').then(m => ({ default: m.Product360Panel })));
 const SalesHistoricalPanel = lazy(() => import('./components/SalesHistoricalPanel.jsx').then(m => ({ default: m.SalesHistoricalPanel })));
 const BusinessPlanningPanel = lazy(() => import('./components/BusinessPlanningPanel.jsx').then(m => ({ default: m.BusinessPlanningPanel })));
+const DynoPulseSection = lazy(() => import('./components/DynoPulseSection.jsx').then(m => ({ default: m.DynoPulseSection })));
+const DynoRadarSection = lazy(() => import('./components/DynoRadarSection.jsx').then(m => ({ default: m.DynoRadarSection })));
+const DynoActionsSection = lazy(() => import('./components/DynoActionsSection.jsx').then(m => ({ default: m.DynoActionsSection })));
+const DynoPredictSection = lazy(() => import('./components/DynoPredictSection.jsx').then(m => ({ default: m.DynoPredictSection })));
+const DynoAiSection = lazy(() => import('./components/DynoAiSection.jsx').then(m => ({ default: m.DynoAiSection })));
+const GrowthIntelligencePanel = lazy(() => import('./components/GrowthIntelligencePanel.jsx').then(m => ({ default: m.GrowthIntelligencePanel })));
 import { exportDyno2IntelligentReport } from './sales/intelligentReportsExport.js';
 import {
   ADMIN_EMAIL,
@@ -615,6 +621,8 @@ function App() {
   // Administrator-only actions (User Management) strictly require userRole === 'admin'
   const canOperate = userRole === 'admin' || userRole === 'editor';
 
+  const SMART_INTELLIGENCE_KEYS = ['dyno_pulse', 'dyno_radar', 'dyno_actions', 'dyno_predict', 'dyno_ai'];
+
   // Strict permission check helper (default-deny for readers; full operational for editor; full system for admin)
   const hasSectionAccess = (sectionKey) => {
     if (userRole === 'admin') return true;
@@ -623,10 +631,13 @@ function App() {
       return false; // Strictly Administrator-only
     }
     if (userRole === 'editor') {
-      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
+      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || SMART_INTELLIGENCE_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
     }
     if (sectionKey === 'raw_files' || sectionKey === 'reco') {
       return false;
+    }
+    if (SMART_INTELLIGENCE_KEYS.includes(sectionKey)) {
+      return Array.isArray(userPermissions) && userPermissions.includes('dashboard');
     }
     return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
   };
@@ -5852,6 +5863,84 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               )}
             </div>
           </div>
+        ) : activePage === 'dyno_pulse' && hasSectionAccess('dyno_pulse') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Pulse...</div>}>
+            <DynoPulseSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              fy25SalesData={prevFilteredData}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              officialScoreApproved={Boolean(backendFeatures.DYNO_V2_PULSE_OFFICIAL_SCORE)}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toISOString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_radar' && hasSectionAccess('dyno_radar') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Radar...</div>}>
+            <DynoRadarSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toISOString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_actions' && hasSectionAccess('dyno_actions') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Actions...</div>}>
+            <DynoActionsSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              canOperate={canOperate}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_predict' && hasSectionAccess('dyno_predict') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Predict...</div>}>
+            <DynoPredictSection
+              salesData={data}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_ai' && hasSectionAccess('dyno_ai') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno AI...</div>}>
+            <DynoAiSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              fy25SalesData={prevFilteredData}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
         ) : activePage === 'user_management' && userRole === 'admin' ? (
           <div className="dashboard-content">
             <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Admin &amp; Access Control...</div>}>
@@ -7869,7 +7958,11 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
 
             {activePage === 'insights' && topInsights && (
-              <div className="chart-grid">
+              <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Growth Intelligence...</div>}>
+                  <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+                </Suspense>
+                <div className="chart-grid">
                 <div className="card">
                   <div className="card-header">
                     <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1rem', textTransform: 'uppercase' }}>
@@ -7934,6 +8027,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   </div>
                 </div>
               </div>
+              </>
             )}
 
             {activePage === 'product_level' && (

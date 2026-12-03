@@ -16,16 +16,19 @@ import {
   ChevronDown,
   ChevronRight,
   Sparkles,
-  Lock,
+  Activity,
+  Radar,
+  CheckCircle2,
+  TrendingUp,
 } from 'lucide-react';
 import './DynoSidebar.css';
 
-const RESERVED_SMART_ITEMS = [
-  { id: 'dyno_pulse', label: 'Dyno Pulse' },
-  { id: 'dyno_radar', label: 'Dyno Radar' },
-  { id: 'dyno_actions', label: 'Dyno Actions' },
-  { id: 'dyno_predict', label: 'Dyno Predict' },
-  { id: 'dyno_ai', label: 'Dyno AI' },
+const SMART_INTELLIGENCE_ITEMS = [
+  { page: 'dyno_pulse', label: 'Dyno Pulse', icon: Activity },
+  { page: 'dyno_radar', label: 'Dyno Radar', icon: Radar },
+  { page: 'dyno_actions', label: 'Dyno Actions', icon: CheckCircle2 },
+  { page: 'dyno_predict', label: 'Dyno Predict', icon: TrendingUp },
+  { page: 'dyno_ai', label: 'Dyno AI', icon: Sparkles },
 ];
 
 export const DynoSidebar = ({
@@ -37,9 +40,7 @@ export const DynoSidebar = ({
   isMobileMenuOpen,
   onNavigate,
 }) => {
-  const [collapsedGroups, setCollapsedGroups] = useState({
-    smart: true, // Smart Intelligence architecture reserved for Master Prompt 2
-  });
+  const [collapsedGroups, setCollapsedGroups] = useState({});
 
   const toggleGroup = (key) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -124,36 +125,40 @@ export const DynoSidebar = ({
         );
       })}
 
-      {/* Reserved Architecture for Master Prompt 2 — clearly marked non-functional / reserved */}
-      <div className="dyno-nav-group dyno-nav-group-reserved">
-        <button
-          type="button"
-          className="dyno-nav-group-header"
-          onClick={() => toggleGroup('smart')}
-          aria-expanded={!collapsedGroups.smart}
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-            <Sparkles size={12} /> SMART INTELLIGENCE
-          </span>
-          {collapsedGroups.smart ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-        </button>
-        {!collapsedGroups.smart && (
-          <div className="dyno-nav-group-items">
-            {RESERVED_SMART_ITEMS.map((item) => (
-              <div
-                key={item.id}
-                className="dyno-v2-nav-item reserved"
-                title="Reserved architecture for DYNO 2.0 Master Prompt 2 (not yet active)"
-                aria-disabled="true"
-              >
-                <Lock size={14} />
-                <span>{item.label}</span>
-                <span className="dyno-reserved-pill">Reserved</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* DYNO 2.0 Master Prompt 2 — Active Smart Intelligence Group */}
+      {hasSectionAccess('dyno_pulse') && (
+        <div className="dyno-nav-group dyno-nav-group-reserved">
+          <button
+            type="button"
+            className="dyno-nav-group-header"
+            onClick={() => toggleGroup('smart')}
+            aria-expanded={!collapsedGroups.smart}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <Sparkles size={12} /> SMART INTELLIGENCE
+            </span>
+            {collapsedGroups.smart ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </button>
+          {!collapsedGroups.smart && (
+            <div className="dyno-nav-group-items">
+              {SMART_INTELLIGENCE_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = !isCurrentViewDenied && activePage === item.page;
+                return (
+                  <div
+                    key={item.page}
+                    className={`nav-item dyno-v2-nav-item ${isActive ? 'active' : ''}`}
+                    onClick={() => onNavigate(item.page)}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </nav>
   );
 };
