@@ -1,0 +1,60 @@
+-- =============================================================================
+-- PROPOSAL ONLY — DO NOT EXECUTE WITHOUT EXPLICIT ADMINISTRATOR APPROVAL
+-- Dyno Dashboard — DYNO 2.0 Phase 2A.1 RLS Hardening Proposal for uploaded_files
+-- =============================================================================
+--
+-- BACKGROUND / UNCERTAINTY:
+--   migrations/001_user_management.sql enabled strict admin-only RLS on the 4
+--   RBAC tables (dashboard_users, user_section_permissions, user_sessions,
+--   user_audit_logs), while intentionally leaving public.uploaded_files untouched.
+--   Because the frontend ships the Supabase publishable key in src/supabaseClient.js,
+--   if public.uploaded_files currently permits `anon` SELECT/INSERT/UPDATE/DELETE,
+--   any browser client or restricted Reader could bypass Flask RBAC by querying
+--   Supabase PostgREST directly.
+--
+-- STEP 1 (READ-ONLY AUDIT — RUN FIRST IN SUPABASE SQL EDITOR):
+--   Inspect current RLS status and policies on public.uploaded_files before
+--   making any changes:
+--
+--   SELECT relname, relrowsecurity, relforcerowsecurity
+--   FROM pg_class
+--   WHERE relname = 'uploaded_files' AND relnamespace = 'public'::regnamespace;
+--
+--   SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
+--   FROM pg_policies
+--   WHERE schemaname = 'public' AND tablename = 'uploaded_files';
+--
+-- PREREQUISITES BEFORE APPLYING STEP 2:
+--   1. Railway backend must have SUPABASE_SERVICE_ROLE_KEY configured (service_role
+--      bypasses RLS cleanly for server-verified Reader/Editor endpoints and sync).
+--   2. All Editor operational paths (including manual-upload realtime purge in
+--      src/sync/supabaseSync.js) must route through authenticated Flask `/api/editor/*`
+--      endpoints rather than direct browser `supabase.from('uploaded_files')` calls.
+--   3. Verify Admin (`manannegi17@gmail.com`) continues authenticating via Supabase Auth
+--      (JWT email claim matches policy below).
+--
+-- STEP 2 (PROPOSED POLICY — APPLY ONLY AFTER PREREQUISITES & EXPLICIT APPROVAL):
+-- =============================================================================
+
+-- ALTER TABLE public.uploaded_files ENABLE ROW LEVEL SECURITY;
+
+-- DROP POLICY IF EXISTS "Enable read access for all users" ON public.uploaded_files;
+-- DROP POLICY IF EXISTS "Enable insert for all users" ON public.uploaded_files;
+-- DROP POLICY IF EXISTS "Enable update for all users" ON public.uploaded_files;
+-- DROP POLICY IF EXISTS "Enable delete for all users" ON public.uploaded_files;
+
+-- DO $$
+-- BEGIN
+--     IF NOT EXISTS (
+--         SELECT 1 FROM pg_policies
+--         WHERE schemaname = 'public'
+--           AND tablename = 'uploaded_files'
+--           AND policyname = 'admin_only_uploaded_files'
+--     ) THEN
+--         CREATE POLICY admin_only_uploaded_files ON public.uploaded_files
+--             FOR ALL TO authenticated
+--             USING (LOWER(auth.jwt() ->> 'email') = 'manannegi17@gmail.com')
+--             WITH CHECK (LOWER(auth.jwt() ->> 'email') = 'manannegi17@gmail.com');
+--     END IF;
+-- END
+-- $$;

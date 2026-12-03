@@ -1,18 +1,38 @@
-const getBaseUrl = () => typeof window !== 'undefined' ? '/api/uniware' : 'https://purpleunited.unicommerce.com';
-
-const UNIWARE_CONFIG = {
-  username: 'ecommerce@purpleunited.in',
-  password: 'Toothless@2024@'
-};
+/**
+ * Uniware OAuth 2.0 Authentication Client (Server / CLI Only).
+ *
+ * SECURITY POLICY (DYNO 2.0 Phase 2A.1):
+ * - Direct browser authentication to Uniware is permanently disabled.
+ * - All Uniware credentials must exist strictly in backend environment variables
+ *   (UNIWARE_USERNAME, UNIWARE_PASSWORD, UNIWARE_URL) and never in frontend code.
+ */
 
 let tokenCache = null;
 
+function getServerUniwareConfig() {
+  if (typeof window !== 'undefined') {
+    throw new Error(
+      'Direct browser access to Uniware is disabled for security. Use the authenticated backend API (/api/sync).'
+    );
+  }
+  const env = typeof process !== 'undefined' && process.env ? process.env : {};
+  const baseUrl = (env.UNIWARE_URL || 'https://purpleunited.unicommerce.com').trim().replace(/\/+$/, '');
+  const username = (env.UNIWARE_USERNAME || '').trim();
+  const password = (env.UNIWARE_PASSWORD || '').trim();
+  if (!username || !password) {
+    throw new Error(
+      'Uniware credentials are not configured. Set UNIWARE_USERNAME and UNIWARE_PASSWORD in backend environment variables.'
+    );
+  }
+  return { baseUrl, username, password };
+}
+
 /**
- * Authenticate with Uniware OAuth 2.0 and obtain a bearer access token
+ * Authenticate with Uniware OAuth 2.0 and obtain a bearer access token (backend/CLI only).
  */
 export async function authenticate() {
-  const baseUrl = getBaseUrl();
-  const url = `${baseUrl}/oauth/token?grant_type=password&client_id=my-trusted-client&username=${encodeURIComponent(UNIWARE_CONFIG.username)}&password=${encodeURIComponent(UNIWARE_CONFIG.password)}`;
+  const { baseUrl, username, password } = getServerUniwareConfig();
+  const url = `${baseUrl}/oauth/token?grant_type=password&client_id=my-trusted-client&username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
 
   const response = await fetch(url, {
     method: 'GET',
@@ -22,8 +42,7 @@ export async function authenticate() {
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Uniware authentication failed (${response.status}): ${errorText}`);
+    throw new Error(`Uniware authentication failed (HTTP ${response.status}).`);
   }
 
   const data = await response.json();
@@ -41,7 +60,7 @@ export async function authenticate() {
 }
 
 /**
- * Get valid access token with auto-renewal guard (5-min buffer)
+ * Get valid access token with auto-renewal guard (5-min buffer).
  */
 export async function getAccessToken(forceRefresh = false) {
   const bufferMs = 5 * 60 * 1000;
@@ -52,7 +71,7 @@ export async function getAccessToken(forceRefresh = false) {
 }
 
 /**
- * Invalidate cached token
+ * Invalidate cached token.
  */
 export function invalidateToken() {
   tokenCache = null;

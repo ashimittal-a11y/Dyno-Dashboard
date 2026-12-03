@@ -32,17 +32,66 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from werkzeug.security import check_password_hash, generate_password_hash
 
-# Ensure HTTPS requests work cleanly across local Windows and Linux environments
-try:
-    _ssl_ctx = ssl._create_unverified_context()
-except Exception:
-    _ssl_ctx = None
+# Enforce verified TLS certificate validation across all backend HTTPS calls
+def _build_verified_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://vvruwxrhwppozvrprcix.supabase.co")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "sb_publishable_wEN47XUvThFsrpIZcPX35A_xkPbdJQ1")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
-ADMIN_EMAILS = frozenset({"manannegi17@gmail.com"})
+_ssl_ctx = _build_verified_ssl_context()
+
+
+def _load_env_file_once():
+    """Safely populate unset os.environ keys from local .env during local development."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_env_file_once()
+
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://vvruwxrhwppozvrprcix.supabase.co").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+
+
+def _get_supabase_apikey():
+    return (
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY", SUPABASE_SERVICE_ROLE_KEY).strip()
+        or os.environ.get("SUPABASE_KEY", SUPABASE_KEY).strip()
+    )
+
+
+def is_prod_write_blocked():
+    """Guard against accidental writes to production Supabase from isolated local dev/test sessions."""
+    if os.environ.get("DYNO_ISOLATED_MODE", "").strip() == "1":
+        return True
+    if os.environ.get("DYNO_BLOCK_PROD_WRITES", "").strip() == "1":
+        return True
+    is_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
+    if not is_railway and os.environ.get("DYNO_ALLOW_PROD_WRITES", "0").strip() != "1":
+        return True
+    return False
+
+
+_raw_admin_emails = os.environ.get("DYNO_ADMIN_EMAILS", "manannegi17@gmail.com")
+ADMIN_EMAILS = frozenset(e.strip().lower() for e in _raw_admin_emails.split(",") if e.strip())
 ASSIGNABLE_ROLES = frozenset({"reader", "editor"})
 EDITOR_OPERATIONAL_SECTIONS = frozenset({"raw_files", "reco"})
 
@@ -230,8 +279,9 @@ def _http_json(url, method="GET", headers=None, payload=None, timeout=20):
 
 def get_backend_supabase_token():
     """Obtain a valid Supabase bearer token for server-side Supabase REST operations."""
-    if SUPABASE_SERVICE_ROLE_KEY:
-        return SUPABASE_SERVICE_ROLE_KEY
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", SUPABASE_SERVICE_ROLE_KEY).strip()
+    if service_key:
+        return service_key
     now = time.time()
     with _backend_sb_lock:
         if _backend_sb_token["token"] and now < _backend_sb_token["expires_at"] - 120:
@@ -261,12 +311,16 @@ def verify_supabase_admin_token(bearer_token):
         if cached and cached["exp"] > now:
             return cached["user"]
 
+    apikey = _get_supabase_apikey()
+    if not apikey:
+        return None
+
     try:
         user_data = _http_json(
             f"{SUPABASE_URL}/auth/v1/user",
             method="GET",
             headers={
-                "apikey": SUPABASE_KEY,
+                "apikey": apikey,
                 "Authorization": f"Bearer {bearer_token}",
             },
             timeout=10,
@@ -953,8 +1007,9 @@ class SqliteAuthStore:
 class SupabaseAuthStore:
     def _headers(self, prefer=None):
         tok = get_backend_supabase_token()
+        apikey = _get_supabase_apikey() or tok
         h = {
-            "apikey": SUPABASE_KEY,
+            "apikey": apikey,
             "Authorization": f"Bearer {tok}",
             "Content-Type": "application/json",
         }
@@ -963,6 +1018,8 @@ class SupabaseAuthStore:
         return h
 
     def _rest(self, path, method="GET", payload=None, prefer=None):
+        if method.upper() != "GET" and is_prod_write_blocked():
+            raise PermissionError("Production Supabase RBAC writes are blocked in isolated local development mode.")
         url = f"{SUPABASE_URL}/rest/v1/{path}"
         return _http_json(url, method=method, headers=self._headers(prefer=prefer), payload=payload, timeout=20)
 
@@ -1472,10 +1529,11 @@ def authenticate_request(auth_header, allow_password_change_pending=False):
 def fetch_supabase_files_metadata():
     """Server-side read-only fetch of uploaded_files metadata from Supabase."""
     tok = get_backend_supabase_token()
+    apikey = _get_supabase_apikey() or tok
     rows = _http_json(
         f"{SUPABASE_URL}/rest/v1/uploaded_files?select=id,name,upload_date,record_count&order=upload_date.desc",
         method="GET",
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {tok}"},
+        headers={"apikey": apikey, "Authorization": f"Bearer {tok}"},
         timeout=30,
     )
     return rows or []
@@ -1486,11 +1544,12 @@ def fetch_supabase_files_data_by_ids(file_ids):
     if not file_ids:
         return []
     tok = get_backend_supabase_token()
+    apikey = _get_supabase_apikey() or tok
     safe_ids = ",".join(urllib.parse.quote(str(fid)) for fid in file_ids)
     rows = _http_json(
         f"{SUPABASE_URL}/rest/v1/uploaded_files?id=in.({safe_ids})&select=id,name,upload_date,record_count,data",
         method="GET",
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {tok}"},
+        headers={"apikey": apikey, "Authorization": f"Bearer {tok}"},
         timeout=60,
     )
     return rows or []
@@ -1498,7 +1557,10 @@ def fetch_supabase_files_data_by_ids(file_ids):
 
 def insert_supabase_uploaded_file(name, record_count, data_rows, upload_date=None):
     """Server-side insert into uploaded_files for authorized Editor/Admin accounts."""
+    if is_prod_write_blocked():
+        raise PermissionError("Production database writes are blocked in isolated local development mode.")
     tok = get_backend_supabase_token()
+    apikey = _get_supabase_apikey() or tok
     entry = {
         "name": str(name),
         "record_count": int(record_count),
@@ -1509,7 +1571,7 @@ def insert_supabase_uploaded_file(name, record_count, data_rows, upload_date=Non
         f"{SUPABASE_URL}/rest/v1/uploaded_files",
         method="POST",
         headers={
-            "apikey": SUPABASE_KEY,
+            "apikey": apikey,
             "Authorization": f"Bearer {tok}",
             "Content-Type": "application/json",
             "Prefer": "return=representation",
@@ -1521,22 +1583,29 @@ def insert_supabase_uploaded_file(name, record_count, data_rows, upload_date=Non
 
 def delete_supabase_uploaded_file_by_id(file_id):
     """Server-side delete from uploaded_files by ID for authorized Editor/Admin accounts."""
+    if is_prod_write_blocked():
+        raise PermissionError("Production database writes are blocked in isolated local development mode.")
     tok = get_backend_supabase_token()
+    apikey = _get_supabase_apikey() or tok
     return _http_json(
         f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{urllib.parse.quote(str(file_id))}",
         method="DELETE",
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {tok}"},
+        headers={"apikey": apikey, "Authorization": f"Bearer {tok}"},
         timeout=30,
     )
 
 
 def delete_supabase_uploaded_files_by_prefix(prefix):
     """Server-side delete from uploaded_files matching a prefix (e.g. [CANCELLATION] July 2026)."""
+    if is_prod_write_blocked():
+        raise PermissionError("Production database writes are blocked in isolated local development mode.")
     tok = get_backend_supabase_token()
-    pattern = f"{prefix}*"
+    apikey = _get_supabase_apikey() or tok
+    safe_prefix = str(prefix).replace("*", "").replace("%", "")
+    pattern = f"{safe_prefix}*"
     return _http_json(
         f"{SUPABASE_URL}/rest/v1/uploaded_files?name=ilike.{urllib.parse.quote(pattern)}",
         method="DELETE",
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {tok}"},
+        headers={"apikey": apikey, "Authorization": f"Bearer {tok}"},
         timeout=30,
     )

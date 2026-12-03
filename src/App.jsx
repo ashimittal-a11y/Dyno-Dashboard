@@ -924,36 +924,17 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // On Refresh: Admin and Editor sync today's real-time orders; Readers are blocked from triggering data synchronization
+  // On Refresh: Admin and Editor sync today's real-time orders via authenticated backend API only; Readers are blocked
   const handleTriggerSync = async () => {
     if (!canOperate) return;
     if (isSyncing) return;
     setIsSyncing(true);
     try {
-      const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-      const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
       const token = await getFreshBearerToken(session);
-
-      let synced = false;
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-        const resp = await fetch(`${backendUrl}/api/sync`, {
-          method: 'POST',
-          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (resp.ok) {
-          const res = await resp.json();
-          if (res && res.success) synced = true;
-        }
+        await syncRealtimeSalesToSupabase({ force: true, token });
       } catch (beErr) {
-        console.warn('Backend sync error:', beErr.message);
-      }
-
-      if (!synced) {
-        await syncRealtimeSalesToSupabase({ force: true });
+        console.warn('Backend sync notice:', beErr.message);
       }
 
       if (typeof fetchData === 'function') {

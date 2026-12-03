@@ -9,31 +9,38 @@ from openpyxl.utils import get_column_letter
 
 print("=== Starting Golden / Green / Red Data Extraction (April to Till Date) ===")
 
-# 1. Parse Supabase credentials
-with open('src/supabaseClient.js', 'r', encoding='utf-8') as f:
-    content = f.read()
-    url_match = re.search(r"supabaseUrl\s*=\s*['\"]([^'\"]+)['\"]", content)
-    key_match = re.search(r"supabaseKey\s*=\s*['\"]([^'\"]+)['\"]", content)
-    supabase_url = url_match.group(1)
-    supabase_key = key_match.group(1)
+import os
 
-# 2. Login to Supabase
-login_url = f"{supabase_url}/auth/v1/token?grant_type=password"
-login_data = json.dumps({
-    "email": "manannegi17@gmail.com",
-    "password": "Manan@dyno@17"
-}).encode('utf-8')
+# 1. Read Supabase configuration strictly from environment variables
+supabase_url = os.environ.get("SUPABASE_URL", "https://vvruwxrhwppozvrprcix.supabase.co").strip().rstrip("/")
+supabase_service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+supabase_key = os.environ.get("SUPABASE_KEY", "").strip() or supabase_service_key
 
-req = urllib.request.Request(
-    login_url,
-    data=login_data,
-    headers={"apikey": supabase_key, "Content-Type": "application/json"},
-    method="POST"
-)
-
-with urllib.request.urlopen(req) as res:
-    login_res = json.loads(res.read().decode('utf-8'))
-    access_token = login_res.get("access_token")
+# 2. Authenticate with Supabase via service role key or admin env credentials
+if supabase_service_key:
+    access_token = supabase_service_key
+else:
+    admin_email = os.environ.get("SUPABASE_ADMIN_EMAIL", "").strip()
+    admin_password = os.environ.get("SUPABASE_ADMIN_PASSWORD", "").strip()
+    if not supabase_key or not admin_email or not admin_password:
+        raise RuntimeError(
+            "Missing Supabase credentials. Set SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY, "
+            "SUPABASE_ADMIN_EMAIL, and SUPABASE_ADMIN_PASSWORD in environment variables."
+        )
+    login_url = f"{supabase_url}/auth/v1/token?grant_type=password"
+    login_data = json.dumps({
+        "email": admin_email,
+        "password": admin_password
+    }).encode('utf-8')
+    req = urllib.request.Request(
+        login_url,
+        data=login_data,
+        headers={"apikey": supabase_key, "Content-Type": "application/json"},
+        method="POST"
+    )
+    with urllib.request.urlopen(req) as res:
+        login_res = json.loads(res.read().decode('utf-8'))
+        access_token = login_res.get("access_token")
 
 print("Successfully authenticated with Supabase.")
 

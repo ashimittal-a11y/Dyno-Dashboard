@@ -4,51 +4,49 @@ import urllib.request
 import urllib.error
 import pandas as pd
 
-# 1. Parse Supabase client credentials from src/supabaseClient.js
-supabase_url = None
-supabase_key = None
+import os
 
-with open('src/supabaseClient.js', 'r', encoding='utf-8') as f:
-    content = f.read()
-    url_match = re.search(r"supabaseUrl\s*=\s*['\"]([^'\"]+)['\"]", content)
-    key_match = re.search(r"supabaseKey\s*=\s*['\"]([^'\"]+)['\"]", content)
-    if url_match:
-        supabase_url = url_match.group(1)
-    if key_match:
-        supabase_key = key_match.group(1)
+# 1. Read Supabase configuration strictly from environment variables
+supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+supabase_service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+supabase_key = os.environ.get("SUPABASE_KEY", "").strip() or supabase_service_key
 
 if not supabase_url or not supabase_key:
-    print("Error: Could not parse Supabase credentials from src/supabaseClient.js")
+    print("Error: Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_KEY) in environment variables.")
     exit(1)
 
-print(f"Parsed Supabase URL: {supabase_url}")
-
-# 2. Login to Supabase to get an authenticated Access Token
-login_url = f"{supabase_url}/auth/v1/token?grant_type=password"
-login_data = json.dumps({
-    "email": "manannegi17@gmail.com",
-    "password": "Manan@dyno@17"
-}).encode('utf-8')
-
-req = urllib.request.Request(
-    login_url,
-    data=login_data,
-    headers={
-        "apikey": supabase_key,
-        "Content-Type": "application/json"
-    },
-    method="POST"
-)
-
-try:
-    with urllib.request.urlopen(req) as res:
-        login_res = json.loads(res.read().decode('utf-8'))
-        access_token = login_res.get("access_token")
-        print("Successfully authenticated as admin.")
-except urllib.error.HTTPError as e:
-    print(f"Login failed: {e.read().decode('utf-8')}")
-    print("\n[!] IMPORTANT: Please ensure you have created the user 'manannegi17@gmail.com' with password 'Manan@dyno@17' in your new Supabase dashboard under Authentication > Users, and then run this script again.")
-    exit(1)
+# 2. Authenticate with Supabase via service role key or admin env credentials
+if supabase_service_key:
+    access_token = supabase_service_key
+    print("Using configured Supabase service role key.")
+else:
+    admin_email = os.environ.get("SUPABASE_ADMIN_EMAIL", "").strip()
+    admin_password = os.environ.get("SUPABASE_ADMIN_PASSWORD", "").strip()
+    if not admin_email or not admin_password:
+        print("Error: Set SUPABASE_ADMIN_EMAIL and SUPABASE_ADMIN_PASSWORD in environment variables.")
+        exit(1)
+    login_url = f"{supabase_url}/auth/v1/token?grant_type=password"
+    login_data = json.dumps({
+        "email": admin_email,
+        "password": admin_password
+    }).encode('utf-8')
+    req = urllib.request.Request(
+        login_url,
+        data=login_data,
+        headers={
+            "apikey": supabase_key,
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req) as res:
+            login_res = json.loads(res.read().decode('utf-8'))
+            access_token = login_res.get("access_token")
+            print("Successfully authenticated as admin.")
+    except urllib.error.HTTPError:
+        print("Login failed: verify SUPABASE_ADMIN_EMAIL and SUPABASE_ADMIN_PASSWORD environment variables.")
+        exit(1)
 
 # 3. Load CSV
 print("Loading uploaded_files_rows.csv...")
