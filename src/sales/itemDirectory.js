@@ -1,22 +1,39 @@
-import itemDirectoryJson from '../data/item_directory.json' with { type: 'json' };
-
 let isLoaded = false;
+let loadPromise = null;
 let itemDirectory = { by_sku: {}, by_color: {} };
 
 /**
- * Load the Master Item Directory into fast in-memory Hash Maps
+ * Stage 3 Performance Optimization:
+ * Lazy-load the 11MB Master Item Directory JSON as a code-split async chunk
+ * so initial page load & first paint do not synchronously parse 11MB of JSON.
+ */
+export async function ensureItemDirectoryLoaded() {
+  if (isLoaded) return itemDirectory;
+  if (!loadPromise) {
+    loadPromise = import('../data/item_directory.json', { with: { type: 'json' } })
+      .then((mod) => {
+        itemDirectory = mod.default || mod || { by_sku: {}, by_color: {} };
+        isLoaded = true;
+        return itemDirectory;
+      })
+      .catch((err) => {
+        console.error('Failed to lazy-load item_directory.json:', err);
+        itemDirectory = { by_sku: {}, by_color: {} };
+        loadPromise = null;
+        return itemDirectory;
+      });
+  }
+  return loadPromise;
+}
+
+/**
+ * Synchronous accessor for in-memory Item Directory Hash Maps.
+ * Triggers non-blocking background hydration on first access.
  */
 export function loadItemDirectory() {
-  if (isLoaded) return itemDirectory;
-
-  try {
-    itemDirectory = itemDirectoryJson;
-    isLoaded = true;
-  } catch (err) {
-    console.error('Failed to load item_directory.json:', err);
-    itemDirectory = { by_sku: {}, by_color: {} };
+  if (!isLoaded && !loadPromise) {
+    ensureItemDirectoryLoaded();
   }
-
   return itemDirectory;
 }
 

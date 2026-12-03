@@ -173,7 +173,26 @@ export async function getFreshBearerToken(supabaseSession = null, { forceRefresh
   return getActiveBearerToken(supabaseSession);
 }
 
+// Stage 3 Performance Optimization: Deduplicate concurrent identical GET requests
+const _inFlightGetRequests = new Map();
+
 async function apiRequest(path, { method = 'GET', body = null, token = null } = {}) {
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (upperMethod === 'GET') {
+    const dedupKey = `${path}::${token || ''}`;
+    if (_inFlightGetRequests.has(dedupKey)) {
+      return _inFlightGetRequests.get(dedupKey);
+    }
+    const p = _apiRequestCore(path, { method: upperMethod, body, token }).finally(() => {
+      _inFlightGetRequests.delete(dedupKey);
+    });
+    _inFlightGetRequests.set(dedupKey, p);
+    return p;
+  }
+  return _apiRequestCore(path, { method: upperMethod, body, token });
+}
+
+async function _apiRequestCore(path, { method = 'GET', body = null, token = null } = {}) {
   const baseUrl = getBackendBaseUrl();
   const isReaderOrEditorToken =
     (typeof token === 'string' && token.startsWith('dyno_r_')) ||

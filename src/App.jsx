@@ -1,6 +1,5 @@
-import { FinanceSection } from './finance/FinanceSection';
-// Dyno Dashboard v1.1 - with MN branding
-import { useState, useMemo, useEffect, useRef, memo } from 'react';
+// Dyno Dashboard v2.0 - with MN branding & Stage 3 lazy-loaded sections
+import { useState, useMemo, useEffect, useRef, memo, lazy, Suspense } from 'react';
 import * as XLSX from 'xlsx';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -10,12 +9,14 @@ import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers,
 import { supabase } from './supabaseClient';
 import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { analyzeUploadDuplicates, computeFileChecksum, recordUploadedFileChecksum } from './sync/uploadDuplicateDetector.js';
-import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
+import { ensureItemDirectoryLoaded, updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
-import { UserManagementSection } from './admin/UserManagementSection.jsx';
 import { ForcePasswordChangeModal } from './auth/ForcePasswordChangeModal.jsx';
-import { SafeReconciliationPreview } from './reco/SafeReconciliationPreview.jsx';
+
+const FinanceSection = lazy(() => import('./finance/FinanceSection').then(m => ({ default: m.FinanceSection })));
+const UserManagementSection = lazy(() => import('./admin/UserManagementSection.jsx').then(m => ({ default: m.UserManagementSection })));
+const SafeReconciliationPreview = lazy(() => import('./reco/SafeReconciliationPreview.jsx').then(m => ({ default: m.SafeReconciliationPreview })));
 import {
   ADMIN_EMAIL,
   CACHE_USER_KEY,
@@ -776,6 +777,12 @@ function App() {
     dateRange: 'Unknown',
     isDeleting: false,
   });
+
+  useEffect(() => {
+    // Stage 3: Warm lazy-loaded 11MB item directory asynchronously after initial paint
+    const t = setTimeout(() => { ensureItemDirectoryLoaded(); }, 150);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     if (!session) return;
@@ -5901,7 +5908,9 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           </div>
         ) : activePage === 'user_management' && userRole === 'admin' ? (
           <div className="dashboard-content">
-            <UserManagementSection adminToken={getActiveBearerToken(session)} />
+            <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Admin &amp; Access Control...</div>}>
+              <UserManagementSection adminToken={getActiveBearerToken(session)} />
+            </Suspense>
           </div>
         ) : activePage === 'finance' && hasSectionAccess('finance') ? (
             <div className="dashboard-content">
@@ -5938,34 +5947,36 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 />
               </div>
 
-              <FinanceSection
-                salesData={filteredData}
-                returnData={filteredReturnData}
-                cancellationData={filteredCancellationData}
-                allCancellationData={cancellationData}
-                allSalesData={data}
-                allReturnData={returnData}
-                uploadedFiles={uploadedFiles}
-                selectedMonth={selectedMonth}
-                selectedFY={selectedFY}
-                selectedChannels={selectedChannels}
-                activeFilters={{
-                  selectedFY,
-                  selectedMonth,
-                  selectedDate,
-                  startDate,
-                  endDate,
-                  selectedChannels,
-                  selectedDivision,
-                  selectedCategories,
-                  selectedGenders,
-                }}
-                backendFeatures={backendFeatures}
-                userRole={userRole}
-                getChannelColor={getChannelColor}
-                onReturnUpload={handleReturnUpload}
-                onCancellationUpload={fetchData}
-              />
+              <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Finance &amp; Profitability...</div>}>
+                <FinanceSection
+                  salesData={filteredData}
+                  returnData={filteredReturnData}
+                  cancellationData={filteredCancellationData}
+                  allCancellationData={cancellationData}
+                  allSalesData={data}
+                  allReturnData={returnData}
+                  uploadedFiles={uploadedFiles}
+                  selectedMonth={selectedMonth}
+                  selectedFY={selectedFY}
+                  selectedChannels={selectedChannels}
+                  activeFilters={{
+                    selectedFY,
+                    selectedMonth,
+                    selectedDate,
+                    startDate,
+                    endDate,
+                    selectedChannels,
+                    selectedDivision,
+                    selectedCategories,
+                    selectedGenders,
+                  }}
+                  backendFeatures={backendFeatures}
+                  userRole={userRole}
+                  getChannelColor={getChannelColor}
+                  onReturnUpload={handleReturnUpload}
+                  onCancellationUpload={fetchData}
+                />
+              </Suspense>
             </div>
           ) : activePage === 'raw_files' && canOperate ? (
           <div className="dashboard-content">
@@ -7139,15 +7150,17 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             </div>
 
             {backendFeatures.DYNO_V2_SAFE_RECO && (
-              <SafeReconciliationPreview
-                preview={safeRecoPreview}
-                history={safeRecoHistoryList}
-                isActivating={isActivatingSafeReco}
-                isRollingBack={isRollingBackSafeReco}
-                onConfirmActivate={handleActivateSafeReco}
-                onCancelPreview={() => setSafeRecoPreview(null)}
-                onRollback={handleRollbackSafeReco}
-              />
+              <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Safe Reconciliation Preview...</div>}>
+                <SafeReconciliationPreview
+                  preview={safeRecoPreview}
+                  history={safeRecoHistoryList}
+                  isActivating={isActivatingSafeReco}
+                  isRollingBack={isRollingBackSafeReco}
+                  onConfirmActivate={handleActivateSafeReco}
+                  onCancelPreview={() => setSafeRecoPreview(null)}
+                  onRollback={handleRollbackSafeReco}
+                />
+              </Suspense>
             )}
           </div>
         ) : activePage === 'inventory' ? (
