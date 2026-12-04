@@ -636,6 +636,9 @@ function App() {
     if (sectionKey === 'raw_files' || sectionKey === 'reco') {
       return false;
     }
+    if (sectionKey === 'performance_intelligence') {
+      return hasSectionAccess('insights');
+    }
     if (SMART_INTELLIGENCE_KEYS.includes(sectionKey)) {
       return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
     }
@@ -1205,7 +1208,7 @@ Dyno Dashboard Auto-Mail`
         setAccessDeniedSection('user_management');
         return;
       }
-      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, ...SMART_INTELLIGENCE_KEYS, 'raw_files', 'reco']);
+      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, 'performance_intelligence', ...SMART_INTELLIGENCE_KEYS, 'raw_files', 'reco']);
       const targetPage = (urlPage && editorAllowed.has(urlPage)) ? urlPage : 'dashboard';
       setAccessDeniedSection(null);
       setActivePage(targetPage);
@@ -1266,7 +1269,7 @@ Dyno Dashboard Auto-Mail`
     if (userPermissions.length === 0) {
       return;
     }
-    if (!accessDeniedSection && !userPermissions.includes(activePage)) {
+    if (!accessDeniedSection && !hasSectionAccess(activePage)) {
       const firstAllowed = userPermissions[0];
       setActivePage(firstAllowed);
       if (typeof window !== 'undefined') {
@@ -5703,7 +5706,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   {activePage === 'finance' && 'Finance & Net Realization'}
                   {activePage === 'dashboard' && 'Sales Overview'}
                   {activePage === 'trends' && 'Performance Trends'}
-                  {activePage === 'insights' && 'Top Performers & Insights'}
+                  {activePage === 'insights' && 'Marketplace Analytics & Top Performers'}
+                  {activePage === 'performance_intelligence' && 'Performance & Growth Intelligence'}
                   {activePage === 'product_level' && 'Product Level Analysis'}
                   {activePage === 'intelli_report' && 'Get Report'}
                   {activePage === 'goals' && 'Target & Goal Tracking'}
@@ -7955,6 +7959,12 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   </div>
                 </div>
               </div>
+            )}
+
+            {activePage === 'performance_intelligence' && (
+              <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance &amp; Growth Intelligence...</div>}>
+                <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+              </Suspense>
             )}
 
             {activePage === 'insights' && topInsights && (

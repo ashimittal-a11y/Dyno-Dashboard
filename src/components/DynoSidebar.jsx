@@ -70,7 +70,7 @@ export const DynoSidebar = ({
       key: 'growth',
       title: 'GROWTH INTELLIGENCE',
       items: [
-        { page: 'insights', label: 'Performance Intelligence', icon: Star, visible: hasSectionAccess('insights'), secondary: true },
+        { page: 'performance_intelligence', label: 'Performance Intelligence', icon: Star, visible: hasSectionAccess('insights') },
         { page: 'previous_years', label: 'Historical Intelligence', icon: Database, visible: hasSectionAccess('previous_years') },
       ],
     },

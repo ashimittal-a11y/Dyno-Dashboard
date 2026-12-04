@@ -23,6 +23,21 @@ const toDate = (r) => {
 
 const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+const normalizeChannel = (raw) => {
+  const upper = String(raw || 'OTHER').trim().toUpperCase();
+  if (!upper) return 'OTHER';
+  if (upper.includes('SHOPIFY') || upper.includes('D2C') || upper === 'WEBSITE' || upper === 'PURPLE UNITED') return 'D2C';
+  if (upper.includes('MYNTRA')) return 'MYNTRA';
+  if (upper.includes('NYKAA')) return 'NYKAA';
+  if (upper.includes('AMAZON')) return 'AMAZON';
+  if (upper.includes('FLIPKART')) return 'FLIPKART';
+  if (upper.includes('FIRSTCRY') || upper.includes('FIRST CRY')) return 'FIRSTCRY';
+  if (upper.includes('AJIO')) return 'AJIO';
+  if (upper.includes('MEESHO')) return 'MEESHO';
+  if (upper.includes('HOPSCOTCH')) return 'HOPSCOTCH';
+  return upper;
+};
+
 export const computeSalesHistoricalIntelligence = ({
   salesData = [],
   fy25SalesData = [],
@@ -39,7 +54,7 @@ export const computeSalesHistoricalIntelligence = ({
     const val = parseFloat(r.priceVal ?? r.new_sp ?? 0) || 0;
     const d = toDate(r);
     const m = String(r.monthName || r.month || (d ? d.toLocaleString('en-US', { month: 'long' }) : 'Unknown'));
-    const ch = String(r.channel_name || r.channel || 'OTHER').toUpperCase();
+    const ch = normalizeChannel(r.channel_name || r.channel);
     const cat = String(r.categories || r.category || 'Unknown').trim();
     const sku = String(r.item_color || r.itemcolor || r.sku || 'UNKNOWN').trim().toUpperCase();
 

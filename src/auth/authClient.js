@@ -49,6 +49,7 @@ export const ADMIN_ONLY_SECTIONS = [
 
 export const ALL_SECTION_SLUGS = {
   ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
+  performance_intelligence: '/performance-intelligence',
   ...Object.fromEntries(SMART_INTELLIGENCE_SECTIONS.map((s) => [s.key, s.slug])),
   ...Object.fromEntries(ADMIN_ONLY_SECTIONS.map((s) => [s.key, s.slug])),
 };

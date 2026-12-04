@@ -27,9 +27,12 @@ export const GrowthIntelligencePanel = ({ salesData = [], fy25SalesData = [] }) 
           <table className="dyno2-table" style={{ marginBottom: '0.65rem' }}>
             <thead><tr><th>Marketplace</th><th>Units</th><th>Revenue</th></tr></thead>
             <tbody>
-              {growth.marketingIntelligence.marketplaceGrowth.slice(0, 5).map((m) => (
-                <tr key={m.name}><td><strong>{m.name}</strong></td><td>{m.units}</td><td>{fmtINR(m.revenue)}</td></tr>
+              {growth.marketingIntelligence.marketplaceGrowth.map((m) => (
+                <tr key={m.name}><td><strong>{m.name}</strong></td><td>{m.units.toLocaleString('en-IN')}</td><td>{fmtINR(m.revenue)}</td></tr>
               ))}
+              {growth.marketingIntelligence.marketplaceGrowth.length === 0 && (
+                <tr><td colSpan={3} style={{ color: '#94a3b8', textAlign: 'center' }}>No marketplace records match the active filters.</td></tr>
+              )}
             </tbody>
           </table>
           <div style={{ fontSize: '0.75rem', color: '#fcd34d', lineHeight: 1.5 }}>
