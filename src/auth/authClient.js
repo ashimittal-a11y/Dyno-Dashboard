@@ -77,6 +77,12 @@ export function getBackendBaseUrl() {
     if (h === 'localhost' || h === '127.0.0.1') {
       return 'http://localhost:5001';
     }
+    // Use explicit build-time override if provided, otherwise same-origin '' so
+    // frontend-server.js proxies /api -> BACKEND_URL cleanly per Railway environment.
+    if (import.meta?.env?.VITE_BACKEND_URL) {
+      return import.meta.env.VITE_BACKEND_URL;
+    }
+    return '';
   }
   return 'https://backend-production-bbaa.up.railway.app';
 }
