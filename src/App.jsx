@@ -6,7 +6,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   LineChart, Line, PieChart, Pie, Cell, Sector
 } from 'recharts';
-import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock } from 'lucide-react';
+import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock, ArrowDown } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
@@ -842,6 +842,7 @@ Dyno Dashboard Auto-Mail`
   const [prevTopSellingPage, setPrevTopSellingPage] = useState(1);
   const [skuTierFilter, setSkuTierFilter] = useState('all');
   const [prevSkuTierFilter, setPrevSkuTierFilter] = useState('all');
+  const [selectedTopSellingSku, setSelectedTopSellingSku] = useState(null);
 
   // Second Product Returns Search States
   const [productSearchReturn, setProductSearchReturn] = useState('');
@@ -4340,6 +4341,31 @@ Dyno Dashboard Auto-Mail`
     const startIdx = (topSellingPage - 1) * 50;
     return skuAnalysisData.slice(startIdx, startIdx + 50);
   }, [activePage, skuAnalysisData, topSellingPage]);
+
+  // Read-only on-demand Excel export for Top Selling Items (respects all active filters & RBAC)
+  const handleDownloadTopSellingItems = () => {
+    if (!hasSectionAccess('dashboard')) return;
+    if (!skuAnalysisData || skuAnalysisData.length === 0) return;
+    const selectedItem = selectedTopSellingSku
+      ? skuAnalysisData.find((item) => item.sku === selectedTopSellingSku)
+      : null;
+    const exportItems = selectedItem ? [selectedItem] : skuAnalysisData;
+    const rows = exportItems.map((item) => ({
+      'Item Color (SKU)': item.sku,
+      'Units Sold': item.units,
+      'Returns': item.returns,
+      'Return Percentage': `${item.returnPct.toFixed(0)}%`,
+      'Total Revenue': Math.round(item.revenue),
+      'Average Selling Price': item.units > 0 ? Math.round(item.revenue / item.units) : 0,
+      'Inventory': latestInventoryData.map[item.sku] || 0,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Top Selling Items');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const suffix = selectedItem ? `_${String(selectedItem.sku).replace(/[^a-zA-Z0-9_-]/g, '_')}` : '';
+    XLSX.writeFile(wb, `Top_Selling_Items${suffix}_${dateStamp}.xlsx`);
+  };
 
   const topInsights = useMemo(() => {
     if (activePage !== 'insights') return null;
@@ -8171,6 +8197,31 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                     <h3 className="card-title" style={{ margin: 0 }}>Top Selling Items</h3>
                     
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={handleDownloadTopSellingItems}
+                        disabled={!skuAnalysisData.length}
+                        title="Download Data"
+                        aria-label="Download Data"
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          padding: '2px',
+                          margin: 0,
+                          cursor: skuAnalysisData.length ? 'pointer' : 'not-allowed',
+                          color: 'var(--text-secondary)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          opacity: skuAnalysisData.length ? 0.85 : 0.35,
+                          transition: 'color 0.15s ease, opacity 0.15s ease'
+                        }}
+                        onMouseEnter={(e) => { if (skuAnalysisData.length) { e.currentTarget.style.color = 'var(--accent-color)'; e.currentTarget.style.opacity = '1'; } }}
+                        onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-secondary)'; e.currentTarget.style.opacity = skuAnalysisData.length ? '0.85' : '0.35'; }}
+                      >
+                        <ArrowDown size={14} strokeWidth={2.2} />
+                      </button>
+
                       {/* Tier Filter Pills */}
                       <div style={{ display: 'flex', gap: '0.35rem', background: 'rgba(0,0,0,0.2)', padding: '3px', borderRadius: 'var(--radius-sm)', border: '1px solid rgba(255,255,255,0.08)' }}>
                         <button
@@ -8655,20 +8706,33 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                       </thead>
                       <tbody>
                         {paginatedSkuAnalysisData.length > 0 ? (
-                          paginatedSkuAnalysisData.map((item, idx) => (
-                            <tr key={idx} style={getTierStyle(item.tier)}>
-                              <td style={{ fontWeight: 600, color: '#ffffff' }}>{item.sku}</td>
-                              <td style={{ fontWeight: 700, color: '#ffffff' }}>{formatNumber(item.units)}</td>
-                              <td style={{ fontWeight: 600, color: item.returns > 0 ? '#ff8d72' : '#e2e8f0' }}>
-                                {item.returns} ({item.returnPct.toFixed(0)}%)
-                              </td>
-                              <td style={{ color: '#ffffff', fontWeight: 600 }}>{formatCurrency(item.revenue)}</td>
-                              <td style={{ color: '#ffffff' }}>{formatCurrency(item.revenue / item.units)}</td>
-                              <td style={{ fontWeight: 600, color: (latestInventoryData.map[item.sku] || 0) > 0 ? '#00f2c4' : '#e2e8f0' }}>
-                                {formatNumber(latestInventoryData.map[item.sku] || 0)}
-                              </td>
-                            </tr>
-                          ))
+                          paginatedSkuAnalysisData.map((item, idx) => {
+                            const isRowSelected = selectedTopSellingSku === item.sku;
+                            return (
+                              <tr
+                                key={idx}
+                                onClick={() => setSelectedTopSellingSku((prev) => (prev === item.sku ? null : item.sku))}
+                                style={{
+                                  ...getTierStyle(item.tier),
+                                  cursor: 'pointer',
+                                  outline: isRowSelected ? '1px solid var(--accent-color)' : 'none',
+                                  outlineOffset: '-1px'
+                                }}
+                                title={isRowSelected ? 'Selected for download (click to deselect)' : 'Click to select item for download'}
+                              >
+                                <td style={{ fontWeight: 600, color: '#ffffff' }}>{item.sku}</td>
+                                <td style={{ fontWeight: 700, color: '#ffffff' }}>{formatNumber(item.units)}</td>
+                                <td style={{ fontWeight: 600, color: item.returns > 0 ? '#ff8d72' : '#e2e8f0' }}>
+                                  {item.returns} ({item.returnPct.toFixed(0)}%)
+                                </td>
+                                <td style={{ color: '#ffffff', fontWeight: 600 }}>{formatCurrency(item.revenue)}</td>
+                                <td style={{ color: '#ffffff' }}>{formatCurrency(item.revenue / item.units)}</td>
+                                <td style={{ fontWeight: 600, color: (latestInventoryData.map[item.sku] || 0) > 0 ? '#00f2c4' : '#e2e8f0' }}>
+                                  {formatNumber(latestInventoryData.map[item.sku] || 0)}
+                                </td>
+                              </tr>
+                            );
+                          })
                         ) : (
                           <tr>
                             <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2rem' }}>
