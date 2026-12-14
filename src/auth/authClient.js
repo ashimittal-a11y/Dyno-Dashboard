@@ -2,7 +2,7 @@
  * Dyno Dashboard — Frontend Auth, RBAC Permissions & User Management API Client
  */
 
-import { supabase } from '../supabaseClient';
+import { supabase } from '../supabaseClient.js';
 
 export const ADMIN_EMAIL = 'manannegi17@gmail.com';
 export const READER_SESSION_KEY = 'dyno_reader_session';
@@ -33,6 +33,14 @@ export const DASHBOARD_SECTIONS = [
   { key: 'intelli_report', label: 'Get Report', slug: '/get-report', description: 'Generate & download reports for authorized sections' },
 ];
 
+export const SMART_INTELLIGENCE_SECTIONS = [
+  { key: 'dyno_pulse', label: 'Dyno Pulse', slug: '/dyno-pulse', description: 'Business health monitoring (default-deny for Readers unless explicitly authorized)' },
+  { key: 'dyno_radar', label: 'Dyno Radar', slug: '/dyno-radar', description: '6-sector risk and opportunity detection (default-deny for Readers)' },
+  { key: 'dyno_actions', label: 'Dyno Actions', slug: '/dyno-actions', description: 'Advisory decision queue (read-only for Readers; default-deny)' },
+  { key: 'dyno_predict', label: 'Dyno Predict', slug: '/dyno-predict', description: 'Backtested forecasting & What-If simulator (default-deny for Readers)' },
+  { key: 'dyno_ai', label: 'Dyno AI', slug: '/dyno-ai', description: 'Deterministic grounded business assistant (default-deny for Readers)' },
+];
+
 export const ADMIN_ONLY_SECTIONS = [
   { key: 'raw_files', label: 'Raw Files', slug: '/raw-files' },
   { key: 'reco', label: 'Reco Section', slug: '/reco' },
@@ -41,6 +49,8 @@ export const ADMIN_ONLY_SECTIONS = [
 
 export const ALL_SECTION_SLUGS = {
   ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
+  performance_intelligence: '/performance-intelligence',
+  ...Object.fromEntries(SMART_INTELLIGENCE_SECTIONS.map((s) => [s.key, s.slug])),
   ...Object.fromEntries(ADMIN_ONLY_SECTIONS.map((s) => [s.key, s.slug])),
 };
 
@@ -68,6 +78,12 @@ export function getBackendBaseUrl() {
     if (h === 'localhost' || h === '127.0.0.1') {
       return 'http://localhost:5001';
     }
+    // Use explicit build-time override if provided, otherwise same-origin '' so
+    // frontend-server.js proxies /api -> BACKEND_URL cleanly per Railway environment.
+    if (import.meta?.env?.VITE_BACKEND_URL) {
+      return import.meta.env.VITE_BACKEND_URL;
+    }
+    return '';
   }
   return 'https://backend-production-bbaa.up.railway.app';
 }
@@ -173,7 +189,26 @@ export async function getFreshBearerToken(supabaseSession = null, { forceRefresh
   return getActiveBearerToken(supabaseSession);
 }
 
+// Stage 3 Performance Optimization: Deduplicate concurrent identical GET requests
+const _inFlightGetRequests = new Map();
+
 async function apiRequest(path, { method = 'GET', body = null, token = null } = {}) {
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (upperMethod === 'GET') {
+    const dedupKey = `${path}::${token || ''}`;
+    if (_inFlightGetRequests.has(dedupKey)) {
+      return _inFlightGetRequests.get(dedupKey);
+    }
+    const p = _apiRequestCore(path, { method: upperMethod, body, token }).finally(() => {
+      _inFlightGetRequests.delete(dedupKey);
+    });
+    _inFlightGetRequests.set(dedupKey, p);
+    return p;
+  }
+  return _apiRequestCore(path, { method: upperMethod, body, token });
+}
+
+async function _apiRequestCore(path, { method = 'GET', body = null, token = null } = {}) {
   const baseUrl = getBackendBaseUrl();
   const isReaderOrEditorToken =
     (typeof token === 'string' && token.startsWith('dyno_r_')) ||
@@ -383,6 +418,110 @@ export async function adminRevokeUserAccess(userId, deactivate = true, token = n
 export async function adminFetchAuditLogs(limit = 100, token = null) {
   return apiRequest(`/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`, {
     method: 'GET',
+    token,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2A.3: Authoritative Backend Feature Flags & Safe Operations API
+// ---------------------------------------------------------------------------
+export async function fetchFeatureFlags(token = null) {
+  return apiRequest('/api/features', {
+    method: 'GET',
+    token,
+  });
+}
+
+export async function safeRecoStage(payload, token = null) {
+  return apiRequest('/api/safe-reco/stage', {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeRecoActivate(batchId, payload = {}, token = null) {
+  return apiRequest(`/api/safe-reco/${encodeURIComponent(batchId)}/activate`, {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeRecoHistory(limit = 50, token = null) {
+  return apiRequest(`/api/safe-reco/history?limit=${encodeURIComponent(limit)}`, {
+    method: 'GET',
+    token,
+  });
+}
+
+export async function safeRecoRollback(batchId, payload = {}, token = null) {
+  return apiRequest(`/api/safe-reco/${encodeURIComponent(batchId)}/rollback`, {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function safeFileDeletePreview(fileId, token = null) {
+  return apiRequest('/api/safe-files/delete-preview', {
+    method: 'POST',
+    body: { file_id: fileId },
+    token,
+  });
+}
+
+export async function safeFileDelete(fileId, { confirmed = true, deleteChunkGroup = true } = {}, token = null) {
+  return apiRequest('/api/safe-files/delete', {
+    method: 'POST',
+    body: {
+      file_id: fileId,
+      confirmed,
+      delete_chunk_group: deleteChunkGroup,
+    },
+    token,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2A.4: Shared Finance Rules API (Gated behind DYNO_V2_SHARED_FINANCE_RULES)
+// ---------------------------------------------------------------------------
+export async function fetchSharedFinanceRules(year = 2026, channel = null, token = null) {
+  const qs = new URLSearchParams({ year: String(year) });
+  if (channel) qs.set('channel', channel);
+  return apiRequest(`/api/finance/rules?${qs.toString()}`, { method: 'GET', token });
+}
+
+export async function fetchSharedFinanceRulesHistory(ruleId = null, limit = 100, token = null) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (ruleId) qs.set('rule_id', ruleId);
+  return apiRequest(`/api/finance/rules/history?${qs.toString()}`, { method: 'GET', token });
+}
+
+export async function createSharedFinanceRuleDraft(payload, token = null) {
+  return apiRequest('/api/finance/rules/draft', { method: 'POST', body: payload, token });
+}
+
+export async function activateSharedFinanceRule(ruleId, versionId, token = null) {
+  return apiRequest(`/api/finance/rules/${encodeURIComponent(ruleId)}/activate`, {
+    method: 'POST',
+    body: { version_id: versionId, confirmed: true },
+    token,
+  });
+}
+
+export async function rollbackSharedFinanceRule(ruleId, targetVersionNumber, reason = 'Manual rollback', token = null) {
+  return apiRequest(`/api/finance/rules/${encodeURIComponent(ruleId)}/rollback`, {
+    method: 'POST',
+    body: { target_version_number: targetVersionNumber, reason, confirmed: true },
+    token,
+  });
+}
+
+export async function compareLocalFinanceRules(localRules, effectiveYear = 2026, token = null) {
+  return apiRequest('/api/finance/rules/compare-local', {
+    method: 'POST',
+    body: { local_rules: localRules, effective_year: effectiveYear },
     token,
   });
 }

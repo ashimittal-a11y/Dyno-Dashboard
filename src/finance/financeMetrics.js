@@ -124,10 +124,10 @@ export const calculateFinanceMetrics = ({
   const categoryCancellationMap = {};
 
   (cancellationData || []).forEach(row => {
-    // For November 2026 ONLY, cancellations must be zero unless genuine manual upload exists
+    // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of upload/cache/sync source
     const rowMonth = String(row.monthName || row.month || '').toLowerCase();
     const rowFy = String(row.fy || row.year || '2026');
-    if (rowMonth === 'november' && rowFy === '2026' && !row.is_manual_upload) {
+    if ((rowMonth === 'november' || rowMonth === 'nov') && rowFy === '2026') {
       return;
     }
     const rawCh = row.channel_name || row['Channel Name'] || row.channel_entry || row.channel || row.marketplace || row.platform || 'Unknown';

@@ -1,6 +1,5 @@
 import { supabase } from '../supabaseClient.js';
-import { searchSaleOrders, fetchSaleOrdersWithConcurrency } from '../uniware/ordersClient.js';
-import { transformRealtimeOrders } from '../sales/realtimeTransform.js';
+import { getBackendBaseUrl, getFreshBearerToken } from '../auth/authClient.js';
 
 export function getTodayStartIST() {
   const now = new Date();
@@ -37,6 +36,25 @@ export function isExcludedDailySyncFile(fileName) {
   if (!fileName || typeof fileName !== 'string') return false;
   const trimmed = fileName.trim();
   return /^\[DAILY_SYNC\]/i.test(trimmed) || trimmed.toUpperCase().includes('[DAILY_SYNC]');
+}
+
+/**
+ * Phase 2A.2: Narrowly identifies non-sales [CONFIG] archive/configuration files
+ * (e.g. "[CONFIG] duplicate archive [REALTIME_SYNC] 03 Dec 2026 ...").
+ * Exclusion is DISABLED by default behind VITE_EXCLUDE_CONFIG_ARCHIVES until approved.
+ */
+export function isExcludedConfigArchiveFile(fileName) {
+  if (!fileName || typeof fileName !== 'string') return false;
+  const trimmed = fileName.trim();
+  return /^\[CONFIG\]/i.test(trimmed);
+}
+
+export function isExcludeConfigArchivesEnabled() {
+  try {
+    return String(import.meta?.env?.VITE_EXCLUDE_CONFIG_ARCHIVES || 'false').toLowerCase() === 'true';
+  } catch {
+    return false;
+  }
 }
 
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -189,122 +207,55 @@ export async function purgeObsoleteRealtimeSync(allFiles) {
 }
 
 /**
- * Execute real-time Uniware ingestion for TODAY'S DATE ONLY and persist to Supabase.
- * If a manual file for today is already uploaded, skips sync and purges any synced file for today.
+ * Trigger real-time Uniware ingestion for TODAY'S DATE ONLY via the authenticated backend API.
+ * Direct browser-to-Uniware calls are disabled to keep Uniware credentials strictly backend-only.
  */
 export async function syncRealtimeSalesToSupabase(options = {}) {
-  const { force = false } = options;
+  const { force = false, token = null } = options;
 
   if (!force && !canTriggerManualSync()) {
     const remaining = getCooldownRemainingSeconds();
     throw new Error(`Sync cooldown active. Please wait ${remaining}s before syncing again.`);
   }
 
-  const now = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(now.getTime() + istOffsetMs);
-  const todayDay = istNow.getUTCDate();
-  const todayMonth = istNow.getUTCMonth();
-  const todayYear = istNow.getUTCFullYear();
-
-  const fromDate = getTodayStartIST();
-  const fileName = getTodayRealtimeFileName();
-  const toDate = new Date(now.getTime() - 60000).toISOString();
-
-  console.log(`[RealtimeSync] Syncing orders for today (${fileName}) from ${fromDate} to ${toDate}...`);
-
-  // 1. Check if a manual verified Excel file exists in Supabase for today
-  const { data: allFiles } = await supabase
-    .from('uploaded_files')
-    .select('id, name')
-    .order('upload_date', { ascending: false });
-
-  if (allFiles && allFiles.length > 0) {
-    // Purge any obsolete past sync files whose manual files were uploaded
-    purgeObsoleteRealtimeSync(allFiles).catch(() => {});
-
-    const manualFiles = allFiles.filter(f => f.name && !f.name.startsWith('[') && !f.name.includes('FY25'));
-    const manualExistsForToday = manualFiles.some(mf => fileCoversDate(mf.name, todayDay, todayMonth, todayYear));
-
-    if (manualExistsForToday) {
-      console.log(`[RealtimeSync] Manual file already exists for today. Deleting any synced file for today.`);
-      const todayRt = allFiles.find(f => f.name === fileName);
-      if (todayRt) {
-        await supabase.from('uploaded_files').delete().eq('id', todayRt.id);
-      }
-      return {
-        success: true,
-        skipped: true,
-        reason: 'Manual file already exists for today',
-        timestamp: new Date()
-      };
-    }
+  const backendUrl = getBackendBaseUrl();
+  const bearerToken = token || (await getFreshBearerToken());
+  if (!bearerToken) {
+    throw new Error('Authentication required to trigger real-time synchronization.');
   }
 
-  // 2. Search Uniware orders for today
-  const searchResult = await searchSaleOrders({ fromDate, toDate, dateType: 'CREATED' });
-  const orderCodes = searchResult.orderCodes || [];
-  console.log(`[RealtimeSync] Discovered ${orderCodes.length} order(s) for today`);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000);
+  try {
+    const resp = await fetch(`${backendUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json'
+      },
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.success) {
+      throw new Error(data?.error || `Backend synchronization failed (HTTP ${resp.status}).`);
+    }
 
-  if (orderCodes.length === 0) {
-    localStorage.setItem('dyno_last_sync_time', new Date().toISOString());
+    const syncTimestamp = new Date();
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('dyno_last_sync_time', syncTimestamp.toISOString());
+    }
+
     return {
       success: true,
-      ordersCount: 0,
-      rowsCount: 0,
-      timestamp: new Date()
+      skipped: Boolean(data.skipped),
+      reason: data.reason,
+      ordersCount: data.orders || 0,
+      rowsCount: data.rows || 0,
+      timestamp: syncTimestamp
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  // 3. Fetch full details with concurrency
-  const fetchResult = await fetchSaleOrdersWithConcurrency(orderCodes, 5);
-  const orders = fetchResult.orders || [];
-
-  // 4. Transform to Dyno Normalized Sales Rows with live catalog enrichment & dynamic SP
-  const normalizedRows = await transformRealtimeOrders(orders);
-  console.log(`[RealtimeSync] Transformed into ${normalizedRows.length} sales rows for today`);
-
-  // 5. Persist to Supabase uploaded_files table under [REALTIME_SYNC] <Today's Date>
-  const newFileEntry = {
-    name: fileName,
-    upload_date: new Date().toISOString(),
-    record_count: normalizedRows.length,
-    data: normalizedRows
-  };
-
-  const { data: existingFiles } = await supabase
-    .from('uploaded_files')
-    .select('id')
-    .eq('name', fileName);
-
-  if (existingFiles && existingFiles.length > 0) {
-    const id = existingFiles[0].id;
-    await supabase
-      .from('uploaded_files')
-      .update({
-        upload_date: newFileEntry.upload_date,
-        record_count: newFileEntry.record_count,
-        data: newFileEntry.data
-      })
-      .eq('id', id);
-  } else {
-    await supabase
-      .from('uploaded_files')
-      .insert([newFileEntry]);
-  }
-
-  const syncTimestamp = new Date();
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('dyno_last_sync_time', syncTimestamp.toISOString());
-  }
-
-  return {
-    success: true,
-    ordersCount: orders.length,
-    rowsCount: normalizedRows.length,
-    rows: normalizedRows,
-    timestamp: syncTimestamp
-  };
 }
 
 /**

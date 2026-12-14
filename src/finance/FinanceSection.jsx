@@ -27,6 +27,8 @@ import {
 import { supabase } from '../supabaseClient';
 import { editorInsertFile, editorDeleteFilesByPrefix, getSavedReaderSession } from '../auth/authClient.js';
 import { calculateFinanceMetrics } from './financeMetrics.js';
+import { evaluateCancellationAvailability } from './cancellationReliability.js';
+import { analyzeFinanceFilterContext } from './financeConsistencyEngine.js';
 import { 
   FINANCE_CHANNEL_RULES,
   FINANCE_MONTH_OPTIONS,
@@ -55,9 +57,13 @@ export const FinanceSection = ({
   cancellationData: propCancellationData = [],
   allCancellationData = [],
   allSalesData = [],
+  allReturnData = [],
+  uploadedFiles = [],
   selectedMonth = ['July'],
   selectedFY = '2026',
   selectedChannels = [],
+  activeFilters = null,
+  backendFeatures = {},
   userRole = 'viewer',
   getChannelColor,
   onReturnUpload,
@@ -116,13 +122,8 @@ export const FinanceSection = ({
     const isNov2026 = (primaryMonth.toLowerCase() === 'november' || (Array.isArray(selectedMonth) && selectedMonth.length === 1 && String(selectedMonth[0]).toLowerCase() === 'november')) && selectedFY === '2026';
 
     if (isNov2026) {
-      // November 2026 strictly zero unless genuine manual upload exists
-      if (propCancellationData && propCancellationData.length > 0 && propCancellationData.some(r => r.is_manual_upload)) {
-        setCancellationsData(propCancellationData.filter(r => r.is_manual_upload));
-      } else {
-        const loaded = loadCancellations('November', '2026');
-        setCancellationsData(loaded && loaded.length > 0 ? loaded : []);
-      }
+      // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of uploaded/cached/synced records
+      setCancellationsData([]);
       return;
     }
 
@@ -130,11 +131,35 @@ export const FinanceSection = ({
       // Supabase has cancellation data loaded in the app; respect active filter
       setCancellationsData(propCancellationData);
     } else {
-      // Fallback to localStorage or default dataset if database has no cancellation records for this filter
+      // Fallback to localStorage or default dataset ONLY for July 2026 if database has no cancellation records for this filter
       const loaded = loadCancellations(primaryMonth, selectedFY);
       setCancellationsData(loaded && loaded.length > 0 ? loaded : []);
     }
   }, [primaryMonth, selectedFY, selectedMonth, propCancellationData]);
+
+  // Phase 2A.4: Explicit Cancellation Availability State & Active Filter Transparency (Read-Only, does not alter KPIs)
+  const cancellationAvailability = useMemo(() => {
+    return evaluateCancellationAvailability({
+      month: primaryMonth,
+      year: selectedFY,
+      selectedChannels,
+      uploadedFiles,
+      cancellationRows: cancellationsData,
+    });
+  }, [primaryMonth, selectedFY, selectedChannels, uploadedFiles, cancellationsData]);
+
+  const filterContextSummary = useMemo(() => {
+    if (!activeFilters) return null;
+    return analyzeFinanceFilterContext({
+      allSalesData,
+      allReturnData,
+      allCancellationData,
+      filteredSalesData: salesData,
+      filteredReturnData: returnData,
+      filteredCancellationData: cancellationsData,
+      filters: activeFilters,
+    });
+  }, [activeFilters, allSalesData, allReturnData, allCancellationData, salesData, returnData, cancellationsData]);
 
   // Compute all financial metrics dynamically from the filtered datasets
   const metrics = useMemo(() => {
@@ -370,6 +395,81 @@ export const FinanceSection = ({
           </button>
         </div>
       )}
+
+      {/* Phase 2A.4: Active Filter & Cancellation Availability Transparency Strip (Read-Only) */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.6rem',
+          padding: '0.65rem 1rem',
+          marginBottom: '1rem',
+          background: 'rgba(186, 84, 245, 0.06)',
+          border: '1px solid rgba(186, 84, 245, 0.22)',
+          borderRadius: '10px',
+          fontSize: '0.78rem',
+          color: '#cbd5e1',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+          <strong style={{ color: '#e2d9fc' }}>Cancellations ({primaryMonth} {selectedFY}):</strong>
+          <span
+            style={{
+              padding: '0.18rem 0.55rem',
+              borderRadius: '999px',
+              fontWeight: 600,
+              fontSize: '0.72rem',
+              background:
+                cancellationAvailability.state === 'DATA_AVAILABLE' || cancellationAvailability.state === 'CONFIRMED_ZERO'
+                  ? 'rgba(0, 242, 196, 0.14)'
+                  : cancellationAvailability.state === 'APPROVED_BUSINESS_EXCEPTION'
+                    ? 'rgba(186, 84, 245, 0.2)'
+                    : 'rgba(245, 158, 11, 0.18)',
+              color:
+                cancellationAvailability.state === 'DATA_AVAILABLE' || cancellationAvailability.state === 'CONFIRMED_ZERO'
+                  ? '#00f2c4'
+                  : cancellationAvailability.state === 'APPROVED_BUSINESS_EXCEPTION'
+                    ? '#e9d5ff'
+                    : '#fcd34d',
+              border: '1px solid rgba(255,255,255,0.12)',
+            }}
+            title={cancellationAvailability.description}
+          >
+            {cancellationAvailability.label}
+          </span>
+        </div>
+
+        {filterContextSummary && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+            <span style={{ color: '#94a3b8' }}>Active Filters:</span>
+            {filterContextSummary.activeFilters
+              .filter(f => f.active)
+              .map(f => (
+                <span
+                  key={f.key}
+                  style={{
+                    padding: '0.15rem 0.5rem',
+                    borderRadius: '6px',
+                    fontSize: '0.72rem',
+                    background: f.visibleInFinance ? 'rgba(255,255,255,0.06)' : 'rgba(245, 158, 11, 0.18)',
+                    color: f.visibleInFinance ? '#e2e8f0' : '#fcd34d',
+                    border: f.visibleInFinance ? '1px solid rgba(255,255,255,0.1)' : '1px solid rgba(245, 158, 11, 0.35)',
+                  }}
+                  title={
+                    f.visibleInFinance
+                      ? `${f.label} applies to Sales, Returns & Cancellations`
+                      : `Inherited hidden filter from another tab: narrows Sales & Returns, NOT Cancellations`
+                  }
+                >
+                  {f.label}: {Array.isArray(f.value) ? f.value.join(', ') : f.value}
+                  {!f.visibleInFinance ? ' (Hidden)' : ''}
+                </span>
+              ))}
+          </div>
+        )}
+      </div>
 
       {/* Main Metric Cards Grid (4 Core High-Level Tiles) */}
       <div className="finance-grid">

@@ -6,11 +6,6 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api/uniware': {
-        target: 'https://purpleunited.unicommerce.com',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/uniware/, '')
-      },
       '/api': {
         target: 'http://127.0.0.1:5001',
         changeOrigin: true

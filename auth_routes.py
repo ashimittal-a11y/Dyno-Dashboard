@@ -3,8 +3,10 @@ Dyno Dashboard — Flask Blueprint for Authentication, Admin User Management,
 Audit Logging, and Permission-Scoped Reader Data APIs.
 """
 
+import os
 import time
 import threading
+from collections import deque
 from flask import Blueprint, jsonify, request
 from auth_store import (
     EDITOR_OPERATIONAL_SECTIONS,
@@ -53,6 +55,82 @@ def _get_cached_files_metadata(force_refresh=False):
 
 def _error_response(message, code="ERROR", status=400):
     return jsonify({"success": False, "error": message, "code": code}), status
+
+
+def _safe_server_error(context, exc, code="INTERNAL_ERROR", user_message="An internal server error occurred. Please try again."):
+    """Log exception type server-side without leaking sensitive details to API clients."""
+    print(f"[Security/Error] {context}: {type(exc).__name__}")
+    return _error_response(user_message, code=code, status=500)
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe in-memory sliding-window rate limiter for auth endpoints."""
+
+    def __init__(self, max_attempts=10, window_seconds=300):
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_seconds = max(10, int(window_seconds))
+        self._lock = threading.Lock()
+        self._buckets = {}
+
+    def _prune_locked(self, key, now):
+        q = self._buckets.get(key)
+        if not q:
+            return None
+        cutoff = now - self.window_seconds
+        while q and q[0] <= cutoff:
+            q.popleft()
+        if not q:
+            self._buckets.pop(key, None)
+            return None
+        return q
+
+    def check_allowed(self, keys):
+        now = time.time()
+        with self._lock:
+            retry_after = 0
+            for key in keys:
+                if not key:
+                    continue
+                q = self._prune_locked(key, now)
+                if q and len(q) >= self.max_attempts:
+                    wait_sec = max(1, int(self.window_seconds - (now - q[0])))
+                    retry_after = max(retry_after, wait_sec)
+            return retry_after == 0, retry_after
+
+    def record_attempt(self, keys):
+        now = time.time()
+        with self._lock:
+            for key in keys:
+                if not key:
+                    continue
+                q = self._prune_locked(key, now)
+                if q is None:
+                    q = deque()
+                    self._buckets[key] = q
+                q.append(now)
+
+    def reset_key(self, key):
+        if not key:
+            return
+        with self._lock:
+            self._buckets.pop(key, None)
+
+
+_login_rate_limiter = _SlidingWindowRateLimiter(
+    max_attempts=int(os.environ.get("DYNO_LOGIN_RATE_LIMIT_MAX", "10")),
+    window_seconds=int(os.environ.get("DYNO_LOGIN_RATE_LIMIT_WINDOW_SEC", "300")),
+)
+_pw_change_rate_limiter = _SlidingWindowRateLimiter(
+    max_attempts=int(os.environ.get("DYNO_PW_CHANGE_RATE_LIMIT_MAX", "10")),
+    window_seconds=int(os.environ.get("DYNO_PW_CHANGE_RATE_LIMIT_WINDOW_SEC", "300")),
+)
+
+
+def _get_client_ip():
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.remote_addr or "unknown"
 
 
 def require_authenticated(allow_password_change_pending=False):
@@ -144,15 +222,13 @@ def require_report_permission(report_kind, requested_year="2026"):
 @auth_bp.after_app_request
 def apply_security_headers(response):
     path = request.path or ""
-    if (
-        path.startswith("/api/auth/")
-        or path.startswith("/api/admin/")
-        or path.startswith("/api/reader/")
-        or path.startswith("/api/editor/")
-    ):
+    if path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 
@@ -162,16 +238,34 @@ def apply_security_headers(response):
 @auth_bp.route("/api/auth/login", methods=["POST"])
 def auth_login():
     payload = request.get_json(silent=True) or {}
-    email = payload.get("email", "")
+    email = str(payload.get("email") or "").strip().lower()
     password = payload.get("password", "")
+    ip_key = f"ip:{_get_client_ip()}"
+    email_key = f"email:{email}" if email else None
+
+    allowed, retry_after = _login_rate_limiter.check_allowed([ip_key, email_key])
+    if not allowed:
+        resp = jsonify({
+            "success": False,
+            "error": "Too many login attempts. Please wait before trying again.",
+            "code": "RATE_LIMITED",
+            "retry_after_seconds": retry_after,
+        })
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
+
     store = get_auth_store()
     result, err_msg, status = store.authenticate_reader_login(email, password)
     if not result:
+        _login_rate_limiter.record_attempt([ip_key, email_key])
         return _error_response(
             err_msg,
             code="ACCOUNT_DEACTIVATED" if status == 403 else "INVALID_CREDENTIALS",
             status=status,
         )
+    if email_key:
+        _login_rate_limiter.reset_key(email_key)
     return jsonify({"success": True, **result}), 200
 
 
@@ -180,7 +274,8 @@ def auth_me():
     principal, err_resp = require_authenticated(allow_password_change_pending=True)
     if err_resp:
         return err_resp
-    return jsonify({"success": True, "user": principal}), 200
+    from data_integrity import get_all_feature_flags
+    return jsonify({"success": True, "user": principal, "features": get_all_feature_flags()}), 200
 
 
 @auth_bp.route("/api/auth/logout", methods=["POST"])
@@ -199,11 +294,24 @@ def auth_change_password():
     token = extract_bearer_token(request.headers.get("Authorization"))
     if not token or not token.startswith("dyno_r_"):
         return _error_response("Valid reader session required.", code="UNAUTHORIZED", status=401)
+    ip_key = f"pw_ip:{_get_client_ip()}"
+    allowed, retry_after = _pw_change_rate_limiter.check_allowed([ip_key])
+    if not allowed:
+        resp = jsonify({
+            "success": False,
+            "error": "Too many password change attempts. Please try again later.",
+            "code": "RATE_LIMITED",
+            "retry_after_seconds": retry_after,
+        })
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
     payload = request.get_json(silent=True) or {}
     current_password = payload.get("current_password", "")
     new_password = payload.get("new_password", "")
     result, err_msg, status = get_auth_store().change_reader_password(token, current_password, new_password)
     if not result:
+        _pw_change_rate_limiter.record_attempt([ip_key])
         return _error_response(err_msg, code="PASSWORD_CHANGE_FAILED", status=status)
     return jsonify({"success": True, **result}), 200
 
@@ -218,11 +326,12 @@ def admin_list_users():
         return err_resp
     q = request.args.get("q", "")
     status_filter = request.args.get("status", "")
+    role_filter = request.args.get("role", "")
     try:
-        users = get_auth_store().list_users(search_query=q, status_filter=status_filter)
+        users = get_auth_store().list_users(search_query=q, status_filter=status_filter, role_filter=role_filter)
         return jsonify({"success": True, "users": users, "valid_sections": list(VALID_SECTIONS)}), 200
     except Exception as e:
-        return _error_response(f"Failed to load users: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_list_users", e, code="STORE_ERROR", user_message="Failed to load users.")
 
 
 @auth_bp.route("/api/admin/users", methods=["POST"])
@@ -249,7 +358,7 @@ def admin_create_user():
     except ValueError as e:
         return _error_response(str(e), code="VALIDATION_ERROR", status=400)
     except Exception as e:
-        return _error_response(f"Failed to create user: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_create_user", e, code="STORE_ERROR", user_message="Failed to create user.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>", methods=["PATCH"])
@@ -270,7 +379,7 @@ def admin_update_user(user_id):
     except ValueError as e:
         return _error_response(str(e), code="VALIDATION_ERROR", status=400)
     except Exception as e:
-        return _error_response(f"Failed to update user: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_update_user", e, code="STORE_ERROR", user_message="Failed to update user.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>/permissions", methods=["PUT"])
@@ -289,7 +398,7 @@ def admin_update_permissions(user_id):
     except PermissionError as e:
         return _error_response(str(e), code="FORBIDDEN", status=403)
     except Exception as e:
-        return _error_response(f"Failed to update permissions: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_update_permissions", e, code="STORE_ERROR", user_message="Failed to update permissions.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>/status", methods=["POST"])
@@ -309,7 +418,7 @@ def admin_update_status(user_id):
     except PermissionError as e:
         return _error_response(str(e), code="FORBIDDEN", status=403)
     except Exception as e:
-        return _error_response(f"Failed to update account status: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_update_status", e, code="STORE_ERROR", user_message="Failed to update account status.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>/reset-password", methods=["POST"])
@@ -329,7 +438,7 @@ def admin_reset_password(user_id):
     except PermissionError as e:
         return _error_response(str(e), code="FORBIDDEN", status=403)
     except Exception as e:
-        return _error_response(f"Failed to reset password: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_reset_password", e, code="STORE_ERROR", user_message="Failed to reset password.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>/revoke", methods=["POST"])
@@ -347,7 +456,7 @@ def admin_revoke_access(user_id):
     except PermissionError as e:
         return _error_response(str(e), code="FORBIDDEN", status=403)
     except Exception as e:
-        return _error_response(f"Failed to revoke access: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_revoke_access", e, code="STORE_ERROR", user_message="Failed to revoke access.")
 
 
 @auth_bp.route("/api/admin/users/<user_id>", methods=["DELETE"])
@@ -377,7 +486,7 @@ def admin_list_audit_logs():
         logs = get_auth_store().list_audit_logs(limit=limit)
         return jsonify({"success": True, "logs": logs}), 200
     except Exception as e:
-        return _error_response(f"Failed to load audit logs: {str(e)}", code="STORE_ERROR", status=500)
+        return _safe_server_error("admin_list_audit_logs", e, code="STORE_ERROR", user_message="Failed to load audit logs.")
 
 
 # =============================================================================
@@ -467,7 +576,7 @@ def reader_list_files():
             "permissions": principal.get("permissions", []),
         }), 200
     except Exception as e:
-        return _error_response(f"Failed to retrieve authorized files: {str(e)}", code="DATA_FETCH_ERROR", status=500)
+        return _safe_server_error("reader_list_files", e, code="DATA_FETCH_ERROR", user_message="Failed to retrieve authorized files.")
 
 
 @auth_bp.route("/api/reader/files/batch", methods=["POST"])
@@ -555,7 +664,7 @@ def reader_fetch_files_batch():
                 )
         return jsonify({"success": True, "files": safe_rows}), 200
     except Exception as e:
-        return _error_response(f"Failed to fetch authorized file batch: {str(e)}", code="DATA_FETCH_ERROR", status=500)
+        return _safe_server_error("reader_fetch_files_batch", e, code="DATA_FETCH_ERROR", user_message="Failed to fetch authorized file batch.")
 
 
 # =============================================================================
@@ -590,8 +699,10 @@ def editor_insert_file():
         invalidate_files_metadata_cache()
         row = inserted[0] if isinstance(inserted, list) and inserted else inserted
         return jsonify({"success": True, "file": {"id": (row or {}).get("id"), "name": name}}), 201
+    except PermissionError as e:
+        return _error_response(str(e), code="ISOLATED_MODE", status=403)
     except Exception as e:
-        return _error_response(f"Failed to upload file: {str(e)}", code="UPLOAD_ERROR", status=500)
+        return _safe_server_error("editor_insert_file", e, code="UPLOAD_ERROR", user_message="Failed to upload file.")
 
 
 @auth_bp.route("/api/editor/files/<file_id>", methods=["DELETE"])
@@ -603,8 +714,10 @@ def editor_delete_file(file_id):
         delete_supabase_uploaded_file_by_id(file_id)
         invalidate_files_metadata_cache()
         return jsonify({"success": True, "deleted_id": file_id}), 200
+    except PermissionError as e:
+        return _error_response(str(e), code="ISOLATED_MODE", status=403)
     except Exception as e:
-        return _error_response(f"Failed to delete file: {str(e)}", code="DELETE_ERROR", status=500)
+        return _safe_server_error("editor_delete_file", e, code="DELETE_ERROR", user_message="Failed to delete file.")
 
 
 @auth_bp.route("/api/editor/files/delete-by-prefix", methods=["POST"])
@@ -621,8 +734,10 @@ def editor_delete_files_by_prefix():
         delete_supabase_uploaded_files_by_prefix(prefix)
         invalidate_files_metadata_cache()
         return jsonify({"success": True, "prefix": prefix}), 200
+    except PermissionError as e:
+        return _error_response(str(e), code="ISOLATED_MODE", status=403)
     except Exception as e:
-        return _error_response(f"Failed to clean files by prefix: {str(e)}", code="DELETE_ERROR", status=500)
+        return _safe_server_error("editor_delete_files_by_prefix", e, code="DELETE_ERROR", user_message="Failed to clean files by prefix.")
 
 
 # Explicit read-only mutation guard for Finance cancellation upload attempts
@@ -632,3 +747,73 @@ def finance_cancellations_mutation_guard():
     if err_resp:
         return err_resp
     return _error_response("Use /api/editor/files for authorized cancellation uploads.", code="METHOD_NOT_ALLOWED", status=405)
+
+
+# Backend-only Uniware integration status (never returns credentials, tokens, or upstream URLs)
+@auth_bp.route("/api/uniware/status", methods=["GET"])
+def uniware_integration_status():
+    _, err_resp = require_editor_or_admin()
+    if err_resp:
+        return err_resp
+    try:
+        from sync_worker import is_uniware_configured, is_isolated_local_mode
+        from data_integrity import is_exclude_config_archives_enabled, is_sync_reliability_enabled
+        return jsonify({
+            "success": True,
+            "backend_only": True,
+            "configured": bool(is_uniware_configured()),
+            "isolated_mode": bool(is_isolated_local_mode()),
+            "cancellation_sync_enabled": False,
+            "feature_flags": {
+                "exclude_config_archives": bool(is_exclude_config_archives_enabled()),
+                "sync_reliability": bool(is_sync_reliability_enabled()),
+            },
+        }), 200
+    except Exception as e:
+        return _safe_server_error("uniware_integration_status", e, code="INTERNAL_ERROR", user_message="Failed to inspect integration status.")
+
+
+# Read-only duplicate upload preview endpoint for Sales & Returns uploads (Admin & Editor only)
+@auth_bp.route("/api/editor/uploads/check-duplicate", methods=["POST"])
+def editor_check_upload_duplicate():
+    _, err_resp = require_editor_or_admin()
+    if err_resp:
+        return err_resp
+    payload = request.get_json(silent=True) or {}
+    file_name = str(payload.get("file_name") or "").strip()
+    file_checksum = str(payload.get("file_checksum") or "").strip()
+    upload_type = str(payload.get("upload_type") or "sales").strip().lower()
+    candidate_rows = payload.get("rows")
+    existing_files_meta = payload.get("existing_files_meta")
+    existing_rows = payload.get("existing_rows")
+
+    if not file_name:
+        return _error_response("File name is required.", code="VALIDATION_ERROR", status=400)
+    if upload_type not in ("sales", "returns"):
+        return _error_response("upload_type must be 'sales' or 'returns'.", code="VALIDATION_ERROR", status=400)
+    if not isinstance(candidate_rows, list):
+        return _error_response("rows must be a list.", code="VALIDATION_ERROR", status=400)
+
+    try:
+        from data_integrity import check_upload_duplicates
+        report = check_upload_duplicates(
+            file_name=file_name,
+            file_checksum=file_checksum,
+            candidate_rows=candidate_rows,
+            existing_files_meta=existing_files_meta if isinstance(existing_files_meta, list) else [],
+            existing_rows=existing_rows if isinstance(existing_rows, list) else [],
+            upload_type=upload_type,
+        )
+        return jsonify({"success": True, "report": report}), 200
+    except Exception as e:
+        return _safe_server_error("editor_check_upload_duplicate", e, code="VALIDATION_ERROR", user_message="Failed to analyze upload duplicates.")
+
+
+# Explicitly reject any legacy browser-proxy Uniware paths if routed to backend
+@auth_bp.route("/api/uniware/<path:subpath>", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+def block_legacy_uniware_proxy(subpath):
+    return _error_response(
+        "Direct Uniware proxy access is disabled. Use authenticated backend endpoints (/api/sync).",
+        code="PROXY_DISABLED",
+        status=403,
+    )

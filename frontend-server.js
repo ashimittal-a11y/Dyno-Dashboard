@@ -13,23 +13,33 @@ const BACKEND_URL = process.env.BACKEND_URL || 'https://backend-production-bbaa.
 
 console.log(`[Frontend Server] Starting on port ${PORT}...`);
 
+// Defensive HTTP security headers on frontend responses
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 // High-speed gzip/deflate compression for static assets and API proxy responses
 app.use(compression({
   threshold: 1024 // Compress any response larger than 1KB
 }));
 
-// Proxy /api/uniware -> Uniware OMS
-app.use('/api/uniware', createProxyMiddleware({
-  target: 'https://purpleunited.unicommerce.com',
-  changeOrigin: true,
-  pathRewrite: { '^/api/uniware': '' },
-  timeout: 30000
-}));
+// Unauthenticated browser-to-Uniware proxy permanently disabled (DYNO 2.0 Phase 2A.1)
+app.use('/api/uniware', (req, res) => {
+  res.status(403).json({
+    success: false,
+    code: 'PROXY_DISABLED',
+    error: 'Direct Uniware proxy access is disabled. Use authenticated backend endpoints.'
+  });
+});
 
-// Proxy /api -> Railway Python Backend
+// Proxy /api -> Railway Python Backend (preserving /api prefix under http-proxy-middleware v3)
 app.use('/api', createProxyMiddleware({
   target: BACKEND_URL,
   changeOrigin: true,
+  pathRewrite: (path) => `/api${path}`,
   timeout: 90000
 }));
 
@@ -51,6 +61,6 @@ app.get('*', (req, res) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Frontend Server] Running on http://0.0.0.0:${PORT}`);
-  console.log(`[Frontend Server] Proxying /api/uniware -> https://purpleunited.unicommerce.com`);
+  console.log(`[Frontend Server] /api/uniware proxy disabled (backend-only Uniware policy enforced)`);
   console.log(`[Frontend Server] Proxying /api -> ${BACKEND_URL}`);
 });

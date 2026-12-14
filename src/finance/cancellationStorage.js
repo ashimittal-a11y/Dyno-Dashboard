@@ -34,22 +34,8 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       const seenItems = new Set();
 
       for (const m of ALL_MONTHS) {
-        // November 2026 cancellation is strictly zero unless genuine manual upload exists
+        // Phase 2A.4: November 2026 approved business exception — strictly zero (cannot be overridden by cache/upload/sync)
         if (m === 'november' && String(year || '2026') === '2026') {
-          const key = `${STORAGE_KEY_PREFIX}november_${year}`;
-          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed) && parsed.some(r => r.is_manual_upload)) {
-              parsed.filter(r => r.is_manual_upload).forEach(r => {
-                const k = r.order_item_code || r.order_code || `${r.item_color}_${r.channel_name}_${Math.random()}`;
-                if (!seenItems.has(k)) {
-                  seenItems.add(k);
-                  aggregated.push(r);
-                }
-              });
-            }
-          }
           continue;
         }
 
@@ -66,9 +52,17 @@ export const loadCancellations = (month = 'July', year = '2026') => {
               }
             });
           }
-        } else if (m === 'july' && (year === '2026' || !year)) {
-          // Default seed for July if no custom file uploaded
-          const julySeed = normalizeCancellationRows(defaultJulyCancellations, 'July', year);
+        } else if (m === 'july' && String(year || '2026') === '2026') {
+          // Default seed for July 2026 ONLY — explicitly tagged so it can never leak to other months
+          const julySeed = normalizeCancellationRows(defaultJulyCancellations, 'July', '2026').map(r => ({
+            ...r,
+            monthName: 'July',
+            month: 'July',
+            year: '2026',
+            fy: '2026',
+            is_manual_upload: false,
+            is_july_default_fallback: true,
+          }));
           julySeed.forEach(r => {
             aggregated.push(r);
           });
@@ -77,16 +71,8 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       return aggregated;
     }
 
-    // Specific single month requested: November 2026 strictly zero unless genuine manual upload exists
+    // Specific single month requested: November 2026 strictly locked at zero (approved business exception)
     if ((mClean === 'november' || mClean === 'nov') && String(year || '2026') === '2026') {
-      const key = `${STORAGE_KEY_PREFIX}november_${year}`;
-      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.some(r => r.is_manual_upload)) {
-          return parsed.filter(r => r.is_manual_upload);
-        }
-      }
       return [];
     }
 
@@ -99,9 +85,17 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       }
     }
 
-    // Default seed for July
-    if (mClean === 'july' || mClean === 'jul') {
-      return normalizeCancellationRows(defaultJulyCancellations, 'July', year);
+    // Default seed ONLY for July 2026 (never for other months or other years)
+    if ((mClean === 'july' || mClean === 'jul') && String(year || '2026') === '2026') {
+      return normalizeCancellationRows(defaultJulyCancellations, 'July', '2026').map(r => ({
+        ...r,
+        monthName: 'July',
+        month: 'July',
+        year: '2026',
+        fy: '2026',
+        is_manual_upload: false,
+        is_july_default_fallback: true,
+      }));
     }
   } catch (err) {
     console.error('Failed to load cancellations from localStorage:', err);

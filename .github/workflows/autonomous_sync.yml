@@ -27,5 +27,14 @@ jobs:
           python-version: '3.11'
 
       - name: Run Autonomous Sync & Reconciliation
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ADMIN_EMAIL: ${{ secrets.SUPABASE_ADMIN_EMAIL }}
+          SUPABASE_ADMIN_PASSWORD: ${{ secrets.SUPABASE_ADMIN_PASSWORD }}
+          UNIWARE_URL: ${{ secrets.UNIWARE_URL }}
+          UNIWARE_USERNAME: ${{ secrets.UNIWARE_USERNAME }}
+          UNIWARE_PASSWORD: ${{ secrets.UNIWARE_PASSWORD }}
         run: |
           python sync_worker.py

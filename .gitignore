@@ -45,3 +45,7 @@ upload_to_github.bat
 data/*.db
 data/*.db-shm
 data/*.db-wal
+
+# Local & pre-cutover DB backups (never commit dumps)
+backups/
+certs/*.crt

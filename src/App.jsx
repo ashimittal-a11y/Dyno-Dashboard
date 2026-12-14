@@ -1,6 +1,5 @@
-import { FinanceSection } from './finance/FinanceSection';
-// Dyno Dashboard v1.1 - with MN branding
-import { useState, useMemo, useEffect, useRef, memo } from 'react';
+// Dyno Dashboard v2.0 - with MN branding & Stage 3 lazy-loaded sections
+import { useState, useMemo, useEffect, useRef, memo, lazy, Suspense } from 'react';
 import * as XLSX from 'xlsx';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -8,12 +7,30 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock, ArrowDown } from 'lucide-react';
 import { supabase } from './supabaseClient';
-import { isExcludedDailySyncFile, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
-import { updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
+import { SectionErrorBoundary } from './components/SectionErrorBoundary.jsx';
+import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
+import { analyzeUploadDuplicates, computeFileChecksum, recordUploadedFileChecksum } from './sync/uploadDuplicateDetector.js';
+import { ensureItemDirectoryLoaded, updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
 import { getCachedFiles, saveFilesToCache, pruneOldCache, clearFileCache } from './sync/dbCache.js';
-import { UserManagementSection } from './admin/UserManagementSection.jsx';
 import { ForcePasswordChangeModal } from './auth/ForcePasswordChangeModal.jsx';
+import { DynoSidebar } from './components/DynoSidebar.jsx';
+
+const FinanceSection = lazy(() => import('./finance/FinanceSection').then(m => ({ default: m.FinanceSection })));
+const UserManagementSection = lazy(() => import('./admin/UserManagementSection.jsx').then(m => ({ default: m.UserManagementSection })));
+const SafeReconciliationPreview = lazy(() => import('./reco/SafeReconciliationPreview.jsx').then(m => ({ default: m.SafeReconciliationPreview })));
+const ExecutiveDashboardPanel = lazy(() => import('./components/ExecutiveDashboardPanel.jsx').then(m => ({ default: m.ExecutiveDashboardPanel })));
+const MerchandisingIntelligencePanel = lazy(() => import('./components/MerchandisingIntelligencePanel.jsx').then(m => ({ default: m.MerchandisingIntelligencePanel })));
+const Product360Panel = lazy(() => import('./components/Product360Panel.jsx').then(m => ({ default: m.Product360Panel })));
+const SalesHistoricalPanel = lazy(() => import('./components/SalesHistoricalPanel.jsx').then(m => ({ default: m.SalesHistoricalPanel })));
+const BusinessPlanningPanel = lazy(() => import('./components/BusinessPlanningPanel.jsx').then(m => ({ default: m.BusinessPlanningPanel })));
+const DynoPulseSection = lazy(() => import('./components/DynoPulseSection.jsx').then(m => ({ default: m.DynoPulseSection })));
+const DynoRadarSection = lazy(() => import('./components/DynoRadarSection.jsx').then(m => ({ default: m.DynoRadarSection })));
+const DynoActionsSection = lazy(() => import('./components/DynoActionsSection.jsx').then(m => ({ default: m.DynoActionsSection })));
+const DynoPredictSection = lazy(() => import('./components/DynoPredictSection.jsx').then(m => ({ default: m.DynoPredictSection })));
+const DynoAiSection = lazy(() => import('./components/DynoAiSection.jsx').then(m => ({ default: m.DynoAiSection })));
+const GrowthIntelligencePanel = lazy(() => import('./components/GrowthIntelligencePanel.jsx').then(m => ({ default: m.GrowthIntelligencePanel })));
+import { exportDyno2IntelligentReport } from './sales/intelligentReportsExport.js';
 import {
   ADMIN_EMAIL,
   CACHE_USER_KEY,
@@ -31,7 +48,12 @@ import {
   fetchReaderFilesBatch,
   editorInsertFile,
   editorDeleteFile,
-  editorDeleteFilesByPrefix
+  editorDeleteFilesByPrefix,
+  fetchFeatureFlags,
+  safeRecoStage,
+  safeRecoActivate,
+  safeRecoHistory,
+  safeRecoRollback
 } from './auth/authClient.js';
 
 const GlowingLogoIcon = memo(({ size = 36, white = false }) => {
@@ -600,6 +622,8 @@ function App() {
   // Administrator-only actions (User Management) strictly require userRole === 'admin'
   const canOperate = userRole === 'admin' || userRole === 'editor';
 
+  const SMART_INTELLIGENCE_KEYS = ['dyno_pulse', 'dyno_radar', 'dyno_actions', 'dyno_predict', 'dyno_ai'];
+
   // Strict permission check helper (default-deny for readers; full operational for editor; full system for admin)
   const hasSectionAccess = (sectionKey) => {
     if (userRole === 'admin') return true;
@@ -608,10 +632,16 @@ function App() {
       return false; // Strictly Administrator-only
     }
     if (userRole === 'editor') {
-      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
+      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || SMART_INTELLIGENCE_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
     }
     if (sectionKey === 'raw_files' || sectionKey === 'reco') {
       return false;
+    }
+    if (sectionKey === 'performance_intelligence') {
+      return hasSectionAccess('insights');
+    }
+    if (SMART_INTELLIGENCE_KEYS.includes(sectionKey)) {
+      return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
     }
     return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
   };
@@ -737,6 +767,80 @@ function App() {
     onConfirm: null,
     onCancel: null
   });
+
+  // Phase 2A.2: Sales & Returns Upload Duplicate Preview Modal State
+  const [duplicateUploadModal, setDuplicateUploadModal] = useState({
+    isOpen: false,
+    report: null,
+    onConfirm: null,
+    onCancel: null
+  });
+
+  // Phase 2A.3: Authoritative Backend Feature Flags (all disabled by default until backend enables)
+  const [backendFeatures, setBackendFeatures] = useState({
+    DYNO_EXCLUDE_CONFIG_ARCHIVES: false,
+    DYNO_SYNC_RELIABILITY_ENABLED: false,
+    DYNO_V2_SAFE_RECO: false,
+    DYNO_V2_STAGED_INVENTORY: false,
+    DYNO_V2_SAFE_LIVE_DATES: false,
+  });
+  const [safeRecoPreview, setSafeRecoPreview] = useState(null);
+  const [safeRecoHistoryList, setSafeRecoHistoryList] = useState([]);
+  const [isActivatingSafeReco, setIsActivatingSafeReco] = useState(false);
+  const [isRollingBackSafeReco, setIsRollingBackSafeReco] = useState(false);
+
+  // Phase 2A.3: Safe Raw File Deletion Confirmation Modal State
+  const [deleteFileModal, setDeleteFileModal] = useState({
+    isOpen: false,
+    file: null,
+    chunkGroup: [],
+    category: 'Sales',
+    totalRecords: 0,
+    dateRange: 'Unknown',
+    isDeleting: false,
+  });
+
+  useEffect(() => {
+    // Stage 3: Warm lazy-loaded 11MB item directory asynchronously after initial paint
+    const t = setTimeout(() => { ensureItemDirectoryLoaded(); }, 150);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    const loadFeatures = async () => {
+      try {
+        const token = getActiveBearerToken(session);
+        const res = await fetchFeatureFlags(token);
+        if (!cancelled && res && res.features) {
+          setBackendFeatures(prev => ({ ...prev, ...res.features }));
+        }
+      } catch {
+        // Keep safe defaults (all Phase 2A.3 flags disabled) if backend is unreachable
+      }
+    };
+    loadFeatures();
+    return () => { cancelled = true; };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || !canOperate || activePage !== 'reco' || !backendFeatures.DYNO_V2_SAFE_RECO) return;
+    let cancelled = false;
+    const loadHistory = async () => {
+      try {
+        const token = getActiveBearerToken(session);
+        const res = await safeRecoHistory(25, token);
+        if (!cancelled && res && Array.isArray(res.history)) {
+          setSafeRecoHistoryList(res.history);
+        }
+      } catch {
+        // Non-fatal in local preview mode
+      }
+    };
+    loadHistory();
+    return () => { cancelled = true; };
+  }, [session, canOperate, activePage, backendFeatures.DYNO_V2_SAFE_RECO]);
 
   const [skuSortField, setSkuSortField] = useState('units'); // 'units' or 'returns'
   const [skuSortDirection, setSkuSortDirection] = useState('desc'); // 'asc' or 'desc'
@@ -925,36 +1029,17 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // On Refresh: Admin and Editor sync today's real-time orders; Readers are blocked from triggering data synchronization
+  // On Refresh: Admin and Editor sync today's real-time orders via authenticated backend API only; Readers are blocked
   const handleTriggerSync = async () => {
     if (!canOperate) return;
     if (isSyncing) return;
     setIsSyncing(true);
     try {
-      const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-      const backendUrl = isLocal ? 'http://localhost:5001' : 'https://backend-production-bbaa.up.railway.app';
       const token = await getFreshBearerToken(session);
-
-      let synced = false;
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-        const resp = await fetch(`${backendUrl}/api/sync`, {
-          method: 'POST',
-          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (resp.ok) {
-          const res = await resp.json();
-          if (res && res.success) synced = true;
-        }
+        await syncRealtimeSalesToSupabase({ force: true, token });
       } catch (beErr) {
-        console.warn('Backend sync error:', beErr.message);
-      }
-
-      if (!synced) {
-        await syncRealtimeSalesToSupabase({ force: true });
+        console.warn('Backend sync notice:', beErr.message);
       }
 
       if (typeof fetchData === 'function') {
@@ -1125,7 +1210,7 @@ Dyno Dashboard Auto-Mail`
         setAccessDeniedSection('user_management');
         return;
       }
-      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, 'raw_files', 'reco']);
+      const editorAllowed = new Set([...ALL_DASHBOARD_SECTION_KEYS, 'performance_intelligence', ...SMART_INTELLIGENCE_KEYS, 'raw_files', 'reco']);
       const targetPage = (urlPage && editorAllowed.has(urlPage)) ? urlPage : 'dashboard';
       setAccessDeniedSection(null);
       setActivePage(targetPage);
@@ -1186,7 +1271,7 @@ Dyno Dashboard Auto-Mail`
     if (userPermissions.length === 0) {
       return;
     }
-    if (!accessDeniedSection && !userPermissions.includes(activePage)) {
+    if (!accessDeniedSection && !hasSectionAccess(activePage)) {
       const firstAllowed = userPermissions[0];
       setActivePage(firstAllowed);
       if (typeof window !== 'undefined') {
@@ -1759,7 +1844,11 @@ Dyno Dashboard Auto-Mail`
                   status: 'CANCELLED',
                   division: resolveDivision(row.division, sku, itemColor),
                   categories: resolveCategory(row.categories || row.category, sku, itemColor),
-                  is_cancellation: true
+                  is_cancellation: true,
+                  is_manual_upload: row.is_manual_upload === true,
+                  is_confirmed_zero: row.is_confirmed_zero === true,
+                  source_file_name: row.source_file_name || file.name || '',
+                  upload_source: row.upload_source || (row.is_manual_upload === true ? 'manual_excel' : 'legacy_hydrated')
                 };
               }
               if (isRet || row.is_return) {
@@ -2367,9 +2456,11 @@ Dyno Dashboard Auto-Mail`
   };
 
   const data = useMemo(() => {
+    const excludeConfigArchives = isExcludeConfigArchivesEnabled();
     return uploadedFiles
       .filter(file => 
         !isExcludedDailySyncFile(file.name) &&
+        !(excludeConfigArchives && isExcludedConfigArchiveFile(file.name)) &&
         !(file.name || '').startsWith('[RETURN]') && 
         !(file.name || '').startsWith('[INVENTORY]') &&
         !(file.name || '').startsWith('[LAUNCH_DATES]') &&
@@ -2810,6 +2901,8 @@ Dyno Dashboard Auto-Mail`
         const priceVal = normalizedRow.new_sp || normalizedRow.newsp || normalizedRow.total_selling_price || normalizedRow.totalsellingprice || normalizedRow.price || 0;
         const parsedPriceVal = parseFloat(priceVal) || 0;
 
+        const orderItemCodeVal = normalizedRow.order_item_code || normalizedRow.sale_order_item_code || normalizedRow.orderitemcode || null;
+
         return {
           parsedDate: dateObj ? dateObj.toISOString() : null,
           monthName,
@@ -2821,19 +2914,59 @@ Dyno Dashboard Auto-Mail`
           channel_name: normalizeChannelName(normalizedRow.channel_name || normalizedRow.channelname || normalizedRow.channel),
           categories: resolveCategory(normalizedRow.categories || normalizedRow.category, normalizedRow.item_color || normalizedRow.barcode, normalizedRow.item_color || normalizedRow.itemcolor),
           item_color: normalizedRow.item_color || normalizedRow.itemcolor || normalizedRow.barcode || 'Unknown',
-          item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown'
+          item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown',
+          ...(orderItemCodeVal ? { orderItemCode: String(orderItemCodeVal).trim() } : {})
         };
       });
 
       const missingColumns = validateSalesData(parsedData);
+
+      const proceedWithDuplicatePreview = async () => {
+        const fileChecksum = await computeFileChecksum(file);
+        const dupReport = analyzeUploadDuplicates({
+          fileName: file.name,
+          fileChecksum,
+          candidateRows: normalizedData,
+          existingFiles: uploadedFiles,
+          existingRows: data,
+          uploadType: 'sales'
+        });
+
+        const executeSave = async () => {
+          await saveSalesDataToDb(normalizedData, file, targetElement);
+          recordUploadedFileChecksum({
+            checksum: fileChecksum,
+            fileName: file.name,
+            uploadType: 'sales',
+            rowCount: normalizedData.length
+          });
+        };
+
+        if (dupReport.hasPotentialDuplicates) {
+          setDuplicateUploadModal({
+            isOpen: true,
+            report: dupReport,
+            onConfirm: () => {
+              setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+              executeSave();
+            },
+            onCancel: () => {
+              targetElement.value = null;
+              setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+            }
+          });
+          return;
+        }
+        await executeSave();
+      };
 
       if (missingColumns.length > 0) {
         setValidationModal({
           isOpen: true,
           missingColumns,
           onConfirm: () => {
-            saveSalesDataToDb(normalizedData, file, targetElement);
             setValidationModal(prev => ({ ...prev, isOpen: false }));
+            proceedWithDuplicatePreview();
           },
           onCancel: () => {
             targetElement.value = null;
@@ -2843,7 +2976,7 @@ Dyno Dashboard Auto-Mail`
         return;
       }
 
-      saveSalesDataToDb(normalizedData, file, targetElement);
+      await proceedWithDuplicatePreview();
     };
     reader.readAsBinaryString(file);
   };
@@ -2928,7 +3061,7 @@ Dyno Dashboard Auto-Mail`
           const metaRes = await fetchReaderFilesMetadata({ token });
           const launchMeta = (metaRes.files || []).filter(f => (f.name || '').startsWith('[LAUNCH_DATES]'));
           if (launchMeta.length > 0) {
-            const batchRes = await fetchReaderFileBatch({ token, ids: launchMeta.map(f => f.id) });
+            const batchRes = await fetchReaderFilesBatch(launchMeta.map(f => f.id), { token });
             launchDateFiles = batchRes.files || [];
           }
         } else {
@@ -3077,7 +3210,7 @@ Dyno Dashboard Auto-Mail`
         });
         for (let i = 0; i < candidateMeta.length; i += 10) {
           const sliceIds = candidateMeta.slice(i, i + 10).map(f => f.id);
-          const batchRes = await fetchReaderFileBatch({ token, ids: sliceIds });
+          const batchRes = await fetchReaderFilesBatch(sliceIds, { token });
           dbFiles.push(...(batchRes.files || []));
         }
       } else {
@@ -3297,12 +3430,49 @@ Dyno Dashboard Auto-Mail`
 
         const missingColumns = validateSalesData(parsedData);
 
-        if (missingColumns.length > 0) {
+        const runRecoDispatch = async () => {
+          if (backendFeatures.DYNO_V2_SAFE_RECO) {
+            try {
+              const token = getActiveBearerToken(session);
+              const chunkSize = 1000;
+              const chunks = [];
+              for (let i = 0; i < normalizedData.length; i += chunkSize) {
+                const slice = normalizedData.slice(i, i + chunkSize);
+                chunks.push({
+                  chunk_index: chunks.length,
+                  rows: slice,
+                  record_count: slice.length,
+                });
+              }
+              const fileChecksum = await computeFileChecksum(normalizedData);
+              const res = await safeRecoStage({
+                target_month: recoMonth,
+                target_year: Number(recoYear),
+                file_name: recoFile ? recoFile.name : `Reconciled_${recoMonth}_${recoYear}.xlsx`,
+                file_checksum: fileChecksum,
+                chunks,
+                expected_chunks: chunks.length,
+                expected_records: normalizedData.length,
+              }, token);
+              setSafeRecoPreview(res.preview || null);
+              setRecoError('');
+              setRecoSuccess('');
+              setIsReconciling(false);
+            } catch (stageErr) {
+              setRecoError(stageErr.message || 'Safe reconciliation staging failed. Active data was not modified.');
+              setIsReconciling(false);
+            }
+          } else {
+            saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+          }
+        };
+
+        if (missingColumns.length > 0 && !backendFeatures.DYNO_V2_SAFE_RECO) {
           setValidationModal({
             isOpen: true,
             missingColumns,
             onConfirm: () => {
-              saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+              runRecoDispatch();
               setValidationModal(prev => ({ ...prev, isOpen: false }));
             },
             onCancel: () => {
@@ -3316,7 +3486,7 @@ Dyno Dashboard Auto-Mail`
           return;
         }
 
-        saveReconciliationDataToDb(normalizedData, recoMonth, recoYear);
+        runRecoDispatch();
 
       } catch (err) {
         console.error(err);
@@ -3325,6 +3495,48 @@ Dyno Dashboard Auto-Mail`
       }
     };
     reader.readAsBinaryString(recoFile);
+  };
+
+  // Phase 2A.3: Safe Reconciliation Activate & Rollback Handlers (active only when DYNO_V2_SAFE_RECO is enabled)
+  const handleActivateSafeReco = async (batchId) => {
+    if (!canOperate || !batchId) return;
+    setIsActivatingSafeReco(true);
+    setRecoError('');
+    try {
+      const token = getActiveBearerToken(session);
+      const res = await safeRecoActivate(batchId, {
+        confirmed: true,
+        expected_source_version_hash: safeRecoPreview?.source_version_hash || '',
+      }, token);
+      setSafeRecoPreview(null);
+      setRecoSuccess(`Atomic reconciliation activated for ${res.target_month} ${res.target_year} (${res.new_records} records). Previous snapshot preserved for rollback.`);
+      const hist = await safeRecoHistory(25, token);
+      if (hist && Array.isArray(hist.history)) setSafeRecoHistoryList(hist.history);
+    } catch (err) {
+      setRecoError(err.message || 'Atomic activation failed — previous data remains intact.');
+    } finally {
+      setIsActivatingSafeReco(false);
+    }
+  };
+
+  const handleRollbackSafeReco = async (batchId, forceConflictOverride = false) => {
+    if (!canOperate || !batchId) return;
+    setIsRollingBackSafeReco(true);
+    setRecoError('');
+    try {
+      const token = getActiveBearerToken(session);
+      const res = await safeRecoRollback(batchId, {
+        confirmed: true,
+        force_conflict_override: forceConflictOverride,
+      }, token);
+      setRecoSuccess(`Rollback complete for ${res.target_month} ${res.target_year} (restored ${res.restored_files} prior file snapshots).`);
+      const hist = await safeRecoHistory(25, token);
+      if (hist && Array.isArray(hist.history)) setSafeRecoHistoryList(hist.history);
+    } catch (err) {
+      setRecoError(err.message || 'Rollback failed — active data unchanged.');
+    } finally {
+      setIsRollingBackSafeReco(false);
+    }
   };
 
   const handleReturnUpload = (e) => {
@@ -3437,6 +3649,8 @@ Dyno Dashboard Auto-Mail`
           const returnPriceVal = parseFloat(normalizedRow.total || normalizedRow.unit_price || normalizedRow.sales || normalizedRow.price || 0) || 0;
           const returnTotalVal = parseFloat(normalizedRow.total || returnPriceVal || 0) || 0;
 
+        const returnOrderItemCode = normalizedRow.order_item_code || normalizedRow.sale_order_item_code || normalizedRow.orderitemcode || null;
+
         return {
           parsedDate: dateObj ? dateObj.toISOString() : null,
           monthName,
@@ -3450,49 +3664,86 @@ Dyno Dashboard Auto-Mail`
             return_type: returnTypeVal,
             price: returnPriceVal,
             total: returnTotalVal,
-            is_return: true
+            is_return: true,
+            ...(returnOrderItemCode ? { orderItemCode: String(returnOrderItemCode).trim() } : {})
         };
       });
 
-      const chunkSize = 1000;
-      const chunks = [];
-      for (let i = 0; i < normalizedData.length; i += chunkSize) {
-        chunks.push(normalizedData.slice(i, i + chunkSize));
-      }
-
-      setIsLoading(true);
-      let success = true;
-      let errorMessage = "";
-
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        const newFileEntry = {
-          name: chunks.length > 1 ? `[RETURN] ${file.name} (Part ${i + 1}/${chunks.length})` : `[RETURN] ${file.name}`,
-          record_count: chunk.length,
-          data: chunk
-        };
-
-        const { error } = await insertFileEntryAuthorized(newFileEntry);
-        if (error) {
-          console.error("Upload chunk error:", error);
-          success = false;
-          errorMessage = error.message;
-          break;
+      const executeReturnUpload = async (fileChecksum) => {
+        const chunkSize = 1000;
+        const chunks = [];
+        for (let i = 0; i < normalizedData.length; i += chunkSize) {
+          chunks.push(normalizedData.slice(i, i + chunkSize));
         }
-        
-        if (i < chunks.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 300));
+
+        setIsLoading(true);
+        let success = true;
+        let errorMessage = "";
+
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const newFileEntry = {
+            name: chunks.length > 1 ? `[RETURN] ${file.name} (Part ${i + 1}/${chunks.length})` : `[RETURN] ${file.name}`,
+            record_count: chunk.length,
+            data: chunk
+          };
+
+          const { error } = await insertFileEntryAuthorized(newFileEntry);
+          if (error) {
+            console.error("Upload chunk error:", error);
+            success = false;
+            errorMessage = error.message;
+            break;
+          }
+          
+          if (i < chunks.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+          }
         }
+
+        setIsLoading(false);
+        e.target.value = null;
+
+        if (success) {
+          recordUploadedFileChecksum({
+            checksum: fileChecksum,
+            fileName: file.name,
+            uploadType: 'returns',
+            rowCount: normalizedData.length
+          });
+          fetchData();
+        } else {
+          alert(`Error saving file to database: ${errorMessage}`);
+        }
+      };
+
+      const fileChecksum = await computeFileChecksum(file);
+      const dupReport = analyzeUploadDuplicates({
+        fileName: file.name,
+        fileChecksum,
+        candidateRows: normalizedData,
+        existingFiles: uploadedFiles,
+        existingRows: returnData,
+        uploadType: 'returns'
+      });
+
+      if (dupReport.hasPotentialDuplicates) {
+        setDuplicateUploadModal({
+          isOpen: true,
+          report: dupReport,
+          onConfirm: () => {
+            setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+            executeReturnUpload(fileChecksum);
+          },
+          onCancel: () => {
+            e.target.value = null;
+            setDuplicateUploadModal(prev => ({ ...prev, isOpen: false }));
+          }
+        });
+        return;
       }
 
-      setIsLoading(false);
-      e.target.value = null;
-
-      if (success) {
-        fetchData();
-      } else {
-        alert(`Error saving file to database: ${errorMessage}`);
-      }
+      await executeReturnUpload(fileChecksum);
     };
     reader.readAsBinaryString(file);
   };
@@ -3591,6 +3842,71 @@ Dyno Dashboard Auto-Mail`
       setUploadedFiles(prev => prev.filter(f => f.id !== fileId));
     } else {
       alert("Error deleting file.");
+    }
+  };
+
+  // Phase 2A.3: Safe Raw File Deletion with Impact Preview & Chunk-Group Protection
+  const openSafeDeleteModal = (file) => {
+    if (!canOperate || !file) return;
+    const name = file.name || '';
+    let category = 'Sales';
+    if (name.startsWith('[RETURN]')) category = 'Returns';
+    else if (name.startsWith('[INVENTORY]')) category = 'Inventory';
+    else if (name.startsWith('[CANCELLATION]')) category = 'Cancellations';
+    else if (name.startsWith('[LAUNCH_DATES]')) category = 'SKU Live Dates';
+    else if (name.startsWith('[RECO]')) category = 'Reconciled Sales';
+    else if (name.startsWith('[REALTIME_SYNC]')) category = 'Realtime Sync';
+    else if (name.startsWith('[CONFIG]')) category = 'Config / Archive';
+
+    const chunkMatch = name.match(/^(.*)\s+\(Part\s+\d+\/\d+\)\s*$/i);
+    let chunkGroup = [file];
+    if (chunkMatch) {
+      const baseName = chunkMatch[1].trim();
+      chunkGroup = uploadedFiles.filter(f => {
+        const m = (f.name || '').match(/^(.*)\s+\(Part\s+\d+\/\d+\)\s*$/i);
+        return m && m[1].trim() === baseName;
+      });
+      if (!chunkGroup.length) chunkGroup = [file];
+    }
+
+    const totalRecords = chunkGroup.reduce((acc, f) => acc + (Number(f.recordCount) || (Array.isArray(f.data) ? f.data.length : 0)), 0);
+    const dates = [];
+    chunkGroup.forEach(f => {
+      (Array.isArray(f.data) ? f.data : []).forEach(r => {
+        const d = r?.formattedDate || r?.order_date || r?.date || r?.sale_order_date;
+        if (d) dates.push(String(d).slice(0, 10));
+      });
+    });
+    dates.sort();
+    const dateRange = dates.length > 0 ? `${dates[0]} to ${dates[dates.length - 1]}` : 'Not date-scoped / metadata-only';
+
+    setDeleteFileModal({
+      isOpen: true,
+      file,
+      chunkGroup,
+      category,
+      totalRecords,
+      dateRange,
+      isDeleting: false,
+    });
+  };
+
+  const confirmSafeDeleteFile = async () => {
+    if (!canOperate || !deleteFileModal.isOpen || deleteFileModal.isDeleting) return;
+    setDeleteFileModal(prev => ({ ...prev, isDeleting: true }));
+    const targetIds = (deleteFileModal.chunkGroup || []).map(f => f.id).filter(Boolean);
+    const failed = [];
+    for (const id of targetIds) {
+      const { error } = await deleteFilesAuthorized({ id });
+      if (error) failed.push(id);
+    }
+    if (failed.length === 0) {
+      const removedSet = new Set(targetIds);
+      setUploadedFiles(prev => prev.filter(f => !removedSet.has(f.id)));
+      setDeleteFileModal({ isOpen: false, file: null, chunkGroup: [], category: 'Sales', totalRecords: 0, dateRange: 'Unknown', isDeleting: false });
+    } else {
+      alert(`Error deleting ${failed.length} file(s). Please retry.`);
+      setDeleteFileModal(prev => ({ ...prev, isDeleting: false }));
     }
   };
 
@@ -3766,8 +4082,8 @@ Dyno Dashboard Auto-Mail`
       const channel = normalizeChannelName(row.channel_name || row.channel || row.raw_channel) || 'OTHER';
       const fy = String(row.fy || row.year || '2026');
 
-      // For November 2026 ONLY, cancellations must be zero unless genuine manual upload exists
-      if (String(month).toLowerCase() === 'november' && fy === '2026' && !row.is_manual_upload) {
+      // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of uploaded/cached/synced rows
+      if (String(month).toLowerCase() === 'november' && fy === '2026') {
         return false;
       }
 
@@ -5375,87 +5691,26 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               <Menu size={24} />
             </button>
           </div>
-          <nav className={`nav-menu ${isMobileMenuOpen ? 'open' : ''}`}>
-            {hasSectionAccess('dashboard') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'dashboard' ? 'active' : ''}`} onClick={() => { navigateToSection('dashboard'); setIsMobileMenuOpen(false); }}>
-                <Home size={20} />
-                <span>Dashboard</span>
-              </div>
-            )}
-            {hasSectionAccess('finance') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'finance' ? 'active' : ''}`} onClick={() => { navigateToSection('finance'); setIsMobileMenuOpen(false); }}>
-                <DollarSign size={20} />
-                <span>Finance</span>
-              </div>
-            )}
-            {hasSectionAccess('trends') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'trends' ? 'active' : ''}`} onClick={() => { navigateToSection('trends'); setIsMobileMenuOpen(false); }}>
-                <BarChart2 size={20} />
-                <span>Trends</span>
-              </div>
-            )}
-            {hasSectionAccess('insights') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'insights' ? 'active' : ''}`} onClick={() => { navigateToSection('insights'); setIsMobileMenuOpen(false); }}>
-                <Star size={20} />
-                <span>Insights</span>
-              </div>
-            )}
-            {hasSectionAccess('inventory') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'inventory' ? 'active' : ''}`} onClick={() => { navigateToSection('inventory'); setIsMobileMenuOpen(false); }}>
-                <Package size={20} />
-                <span>Merchandising Corner</span>
-              </div>
-            )}
-            {hasSectionAccess('product_level') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'product_level' ? 'active' : ''}`} onClick={() => { navigateToSection('product_level'); setIsMobileMenuOpen(false); }}>
-                <Layers size={20} />
-                <span>Product Level</span>
-              </div>
-            )}
-            {hasSectionAccess('goals') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'goals' ? 'active' : ''}`} onClick={() => { navigateToSection('goals'); setIsMobileMenuOpen(false); }}>
-                <Target size={20} />
-                <span>Target & Goals</span>
-              </div>
-            )}
-            {hasSectionAccess('previous_years') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'previous_years' ? 'active' : ''}`} onClick={() => { navigateToSection('previous_years'); setIsMobileMenuOpen(false); }}>
-                <Database size={20} />
-                <span>Previous Years</span>
-              </div>
-            )}
-            {hasSectionAccess('intelli_report') && (
-              <div className={`nav-item ${!isCurrentViewDenied && activePage === 'intelli_report' ? 'active' : ''}`} onClick={() => { navigateToSection('intelli_report'); setIsMobileMenuOpen(false); }}>
-                <Cpu size={20} />
-                <span>Get Report</span>
-              </div>
-            )}
-            {canOperate && (
-              <>
-                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'raw_files' ? 'active' : ''}`} onClick={() => { navigateToSection('raw_files'); setIsMobileMenuOpen(false); }}>
-                  <FileText size={20} />
-                  <span>Raw Files</span>
-                </div>
-                <div className={`nav-item ${!isCurrentViewDenied && activePage === 'reco' ? 'active' : ''}`} onClick={() => { navigateToSection('reco'); setIsMobileMenuOpen(false); }}>
-                  <RefreshCw size={20} />
-                  <span>Reco Section</span>
-                </div>
-              </>
-            )}
-            {userRole === 'admin' && (
-              <div className={`nav-item ${activePage === 'user_management' ? 'active' : ''}`} onClick={() => { navigateToSection('user_management'); setIsMobileMenuOpen(false); }}>
-                <Users size={20} />
-                <span>User Management</span>
-              </div>
-            )}
-            
+          <div className={`nav-menu ${isMobileMenuOpen ? 'open' : ''}`}>
+            <DynoSidebar
+              activePage={activePage}
+              isCurrentViewDenied={isCurrentViewDenied}
+              hasSectionAccess={hasSectionAccess}
+              canOperate={canOperate}
+              userRole={userRole}
+              isMobileMenuOpen={isMobileMenuOpen}
+              onNavigate={(page) => {
+                navigateToSection(page);
+                setIsMobileMenuOpen(false);
+              }}
+            />
             <div className="mobile-only-logout">
               <button className="sidebar-logout" onClick={handleLogout} style={{ marginTop: '1rem' }}>
                 <LogOut size={16} />
                 <span>Logout ({userRole === 'admin' ? 'Admin' : userRole === 'editor' ? 'Editor' : 'Reader'})</span>
               </button>
             </div>
-          </nav>
+          </div>
         </div>
         <div className="sidebar-bottom desktop-only-logout">
           <button className="sidebar-logout" onClick={handleLogout}>
@@ -5478,7 +5733,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   {activePage === 'finance' && 'Finance & Net Realization'}
                   {activePage === 'dashboard' && 'Sales Overview'}
                   {activePage === 'trends' && 'Performance Trends'}
-                  {activePage === 'insights' && 'Top Performers & Insights'}
+                  {activePage === 'insights' && 'Marketplace Analytics & Top Performers'}
+                  {activePage === 'performance_intelligence' && 'Performance & Growth Intelligence'}
                   {activePage === 'product_level' && 'Product Level Analysis'}
                   {activePage === 'intelli_report' && 'Get Report'}
                   {activePage === 'goals' && 'Target & Goal Tracking'}
@@ -5560,6 +5816,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           </div>
         </header>
 
+        <SectionErrorBoundary key={activePage} sectionName={activePage}>
         {isReaderWithoutSections ? (
           <div className="dashboard-content">
             <div className="card" style={{
@@ -5638,9 +5895,89 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               )}
             </div>
           </div>
+        ) : activePage === 'dyno_pulse' && hasSectionAccess('dyno_pulse') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Pulse...</div>}>
+            <DynoPulseSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              fy25SalesData={prevFilteredData}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              officialScoreApproved={Boolean(backendFeatures.DYNO_V2_PULSE_OFFICIAL_SCORE)}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toISOString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_radar' && hasSectionAccess('dyno_radar') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Radar...</div>}>
+            <DynoRadarSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toISOString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_actions' && hasSectionAccess('dyno_actions') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Actions...</div>}>
+            <DynoActionsSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              canOperate={canOperate}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_predict' && hasSectionAccess('dyno_predict') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Predict...</div>}>
+            <DynoPredictSection
+              salesData={data}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+            />
+          </Suspense>
+        ) : activePage === 'dyno_ai' && hasSectionAccess('dyno_ai') ? (
+          <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno AI...</div>}>
+            <DynoAiSection
+              salesData={filteredData}
+              returnData={filteredReturnData}
+              cancellationData={filteredCancellationData}
+              uploadedFiles={uploadedFiles}
+              fy25SalesData={prevFilteredData}
+              inventoryMap={latestInventoryData.map}
+              liveDatesMap={skuLiveDatesMap}
+              goals={GOALS}
+              selectedMonth={Array.isArray(selectedMonth) && selectedMonth[0] ? selectedMonth[0] : 'April'}
+              selectedFY={selectedFY}
+              allowedSections={canOperate ? ALL_DASHBOARD_SECTION_KEYS : userPermissions}
+              lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+              onNavigate={(sec) => navigateToSection(sec)}
+            />
+          </Suspense>
         ) : activePage === 'user_management' && userRole === 'admin' ? (
           <div className="dashboard-content">
-            <UserManagementSection adminToken={getActiveBearerToken(session)} />
+            <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Admin &amp; Access Control...</div>}>
+              <UserManagementSection adminToken={getActiveBearerToken(session)} />
+            </Suspense>
           </div>
         ) : activePage === 'finance' && hasSectionAccess('finance') ? (
             <div className="dashboard-content">
@@ -5677,20 +6014,36 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 />
               </div>
 
-              <FinanceSection
-                salesData={filteredData}
-                returnData={filteredReturnData}
-                cancellationData={filteredCancellationData}
-                allCancellationData={cancellationData}
-                allSalesData={data}
-                selectedMonth={selectedMonth}
-                selectedFY={selectedFY}
-                selectedChannels={selectedChannels}
-                userRole={userRole}
-                getChannelColor={getChannelColor}
-                onReturnUpload={handleReturnUpload}
-                onCancellationUpload={fetchData}
-              />
+              <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Finance &amp; Profitability...</div>}>
+                <FinanceSection
+                  salesData={filteredData}
+                  returnData={filteredReturnData}
+                  cancellationData={filteredCancellationData}
+                  allCancellationData={cancellationData}
+                  allSalesData={data}
+                  allReturnData={returnData}
+                  uploadedFiles={uploadedFiles}
+                  selectedMonth={selectedMonth}
+                  selectedFY={selectedFY}
+                  selectedChannels={selectedChannels}
+                  activeFilters={{
+                    selectedFY,
+                    selectedMonth,
+                    selectedDate,
+                    startDate,
+                    endDate,
+                    selectedChannels,
+                    selectedDivision,
+                    selectedCategories,
+                    selectedGenders,
+                  }}
+                  backendFeatures={backendFeatures}
+                  userRole={userRole}
+                  getChannelColor={getChannelColor}
+                  onReturnUpload={handleReturnUpload}
+                  onCancellationUpload={fetchData}
+                />
+              </Suspense>
             </div>
           ) : activePage === 'raw_files' && canOperate ? (
           <div className="dashboard-content">
@@ -5854,8 +6207,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                             <td>
                               <button 
                                 className="delete-btn" 
-                                onClick={() => handleDeleteFile(file.id)}
-                                title="Remove file from dashboard"
+                                onClick={() => openSafeDeleteModal(file)}
+                                title="Review impact and remove file from dashboard"
                               >
                                 <Trash2 size={16} />
                               </button>
@@ -6862,9 +7215,31 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 </div>
               </div>
             </div>
+
+            {backendFeatures.DYNO_V2_SAFE_RECO && (
+              <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Safe Reconciliation Preview...</div>}>
+                <SafeReconciliationPreview
+                  preview={safeRecoPreview}
+                  history={safeRecoHistoryList}
+                  isActivating={isActivatingSafeReco}
+                  isRollingBack={isRollingBackSafeReco}
+                  onConfirmActivate={handleActivateSafeReco}
+                  onCancelPreview={() => setSafeRecoPreview(null)}
+                  onRollback={handleRollbackSafeReco}
+                />
+              </Suspense>
+            )}
           </div>
         ) : activePage === 'inventory' ? (
           <div className="dashboard-content">
+            <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Merchandising Intelligence...</div>}>
+              <MerchandisingIntelligencePanel
+                salesData={data || []}
+                inventoryMap={latestInventoryData?.map || {}}
+                liveDatesMap={skuLiveDatesMap || {}}
+                drrRange={selectedDrrRange}
+              />
+            </Suspense>
             {/* Top Metrics Row */}
             <div style={{
               display: 'grid',
@@ -7614,8 +7989,18 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               </div>
             )}
 
+            {activePage === 'performance_intelligence' && (
+              <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance &amp; Growth Intelligence...</div>}>
+                <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+              </Suspense>
+            )}
+
             {activePage === 'insights' && topInsights && (
-              <div className="chart-grid">
+              <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Growth Intelligence...</div>}>
+                  <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+                </Suspense>
+                <div className="chart-grid">
                 <div className="card">
                   <div className="card-header">
                     <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1rem', textTransform: 'uppercase' }}>
@@ -7680,10 +8065,20 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   </div>
                 </div>
               </div>
+              </>
             )}
 
             {activePage === 'product_level' && (
               <div className="product-search-section">
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Product 360°...</div>}>
+                  <Product360Panel
+                    salesData={filteredData}
+                    returnData={filteredReturnData}
+                    inventoryMap={latestInventoryData.map}
+                    liveDatesMap={skuLiveDatesMap}
+                    drrRange={selectedDrrRange}
+                  />
+                </Suspense>
                 <div className="card" style={{ marginBottom: '2rem' }}>
                   <div className="card-header">
                     <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -7981,6 +8376,16 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'dashboard' && (
               <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Executive Intelligence...</div>}>
+                  <ExecutiveDashboardPanel
+                    salesData={filteredData}
+                    returnData={filteredReturnData}
+                    cancellationData={filteredCancellationData}
+                    fy25SalesData={prevFilteredData}
+                    goals={GOALS}
+                    lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+                  />
+                </Suspense>
                 {/* Top Metrics */}
                 <div className="dashboard-grid">
                   <div className="card metric-card">
@@ -8789,7 +9194,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
 
             {activePage === 'trends' && chartsData && (
-              <div className="chart-grid">
+              <>
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Sales &amp; Historical Intelligence...</div>}>
+                  <SalesHistoricalPanel
+                    salesData={filteredData}
+                    fy25SalesData={prevFilteredData}
+                  />
+                </Suspense>
+                <div className="chart-grid">
                 {/* Main Trend Chart */}
                 <div className="card full-width-chart">
                   <div className="card-header">
@@ -8834,9 +9246,35 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   </div>
                 </div>
               </div>
+              </>
             )}
             {activePage === 'intelli_report' && (
               <div className="dashboard-content">
+                <div className="card" style={{ marginBottom: '1.5rem', padding: '1.25rem 1.5rem', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', border: '1px solid rgba(186, 84, 245, 0.35)' }}>
+                  <div>
+                    <div style={{ fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.08em', color: '#ba54f5', fontWeight: 700 }}>DYNO 2.0 · Stage 10 Intelligent Report Pack</div>
+                    <h3 style={{ margin: '0.2rem 0 0 0', color: '#fff', fontSize: '1.05rem' }}>Executive, Marketplace, Inventory, Product, Returns &amp; Target Workbook (.xlsx)</h3>
+                    <p style={{ margin: '0.2rem 0 0 0', color: '#94a3b8', fontSize: '0.82rem' }}>
+                      Includes validated multi-sheet intelligence ({hasSectionAccess('finance') ? 'Finance Summary authorized' : 'Finance Summary excluded per role permissions'}). Local download only — zero live emails.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="upload-btn"
+                    onClick={() => exportDyno2IntelligentReport({
+                      salesData: filteredData,
+                      returnData: filteredReturnData,
+                      cancellationData: filteredCancellationData,
+                      inventoryMap: latestInventoryData.map,
+                      liveDatesMap: skuLiveDatesMap,
+                      goals: GOALS,
+                      canViewFinance: hasSectionAccess('finance'),
+                    })}
+                  >
+                    <FileSpreadsheet size={16} style={{ marginRight: '0.4rem' }} />
+                    Download DYNO 2.0 Report Pack
+                  </button>
+                </div>
                 <div className="card" style={{ marginBottom: '2rem', padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <div style={{ padding: '0.75rem', background: 'rgba(186, 84, 245, 0.1)', borderRadius: '12px', color: 'var(--accent-color)' }}>
@@ -9271,6 +9709,13 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'goals' && (
               <div className="dashboard-content">
+                <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Business Planning...</div>}>
+                  <BusinessPlanningPanel
+                    salesData={data}
+                    goals={GOALS}
+                    selectedMonth={selectedMonth}
+                  />
+                </Suspense>
                 <div className="card" style={{ marginBottom: '2rem', textAlign: 'center', padding: '2rem' }}>
                   <h2 style={{ marginBottom: '0.5rem', color: 'var(--text-primary)' }}>Target vs Achievement For FY 2026-2027</h2>
                   <p style={{ color: 'var(--text-secondary)' }}>
@@ -9440,6 +9885,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
           </div>
         )}
+        </SectionErrorBoundary>
         
         {/* Special Premium Footer Section */}
         <footer style={{
@@ -9455,7 +9901,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           fontSize: '0.85rem'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>Developed with ❤️ by</span>
+            <span>Developed by</span>
             <span style={{ 
               fontWeight: 700, 
               color: '#ffffff',
@@ -9463,10 +9909,10 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
               letterSpacing: '0.05em'
-            }}>MANAN</span>
+            }}>Engineers</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            <span>© 2026 Manan. All rights reserved.</span>
+            <span>© 2026 Purple United. All rights reserved.</span>
             <span style={{ opacity: 0.3 }}>|</span>
             <span style={{ 
               color: 'var(--accent-color)', 
@@ -9622,6 +10068,225 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 }}
               >
                 Yes, Go Ahead
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2A.2: Sales & Returns Upload Duplicate Preview Modal */}
+      {duplicateUploadModal.isOpen && duplicateUploadModal.report && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '100%',
+          background: 'rgba(0, 0, 0, 0.72)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          zIndex: 10000,
+          padding: '1rem'
+        }}>
+          <div className="card" style={{
+            width: '100%',
+            maxWidth: '580px',
+            padding: '2rem',
+            background: 'rgba(30, 30, 47, 0.98)',
+            border: '1px solid rgba(255, 193, 7, 0.35)',
+            borderRadius: '16px',
+            boxShadow: '0 10px 40px rgba(0, 0, 0, 0.5)'
+          }}>
+            <h3 style={{ color: '#ffd54f', margin: '0 0 0.5rem 0', fontSize: '1.25rem', fontWeight: 700 }}>
+              Potential Duplicate Upload Detected
+            </h3>
+            <p style={{ color: 'var(--text-secondary)', margin: '0 0 1rem 0', fontSize: '0.88rem' }}>
+              Review the duplicate analysis for <strong>{duplicateUploadModal.report.fileName}</strong> ({duplicateUploadModal.report.rowCount} rows) before saving. Historical records will not be altered automatically.
+            </p>
+
+            <div style={{
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: '10px',
+              padding: '0.9rem 1rem',
+              marginBottom: '1rem',
+              fontSize: '0.82rem',
+              color: '#e2e8f0',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.5rem'
+            }}>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Upload Type:</span> <strong>{duplicateUploadModal.report.uploadType.toUpperCase()}</strong></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Checksum (SHA-256):</span> <code>{(duplicateUploadModal.report.fileChecksum || '').slice(0, 12)}...</code></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Confirmed Dup Lines:</span> <strong>{duplicateUploadModal.report.confirmedDuplicateLineCount}</strong></div>
+              <div><span style={{ color: 'var(--text-secondary)' }}>Overlapping Dates:</span> <strong>{duplicateUploadModal.report.overlappingDates.length}</strong></div>
+              {duplicateUploadModal.report.missingOrderIdCount > 0 && (
+                <div style={{ gridColumn: '1 / -1', color: '#ffb74d' }}>
+                  Ambiguous rows (no order-line ID): <strong>{duplicateUploadModal.report.missingOrderIdCount}</strong> (repeated SKUs preserved)
+                </div>
+              )}
+            </div>
+
+            <ul style={{ margin: '0 0 1.25rem 0', paddingLeft: '1.25rem', color: '#f8fafc', fontSize: '0.86rem', lineHeight: 1.55 }}>
+              {duplicateUploadModal.report.warnings.map((w, i) => (
+                <li key={i} style={{ marginBottom: '0.35rem' }}>{w}</li>
+              ))}
+            </ul>
+
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+              <button
+                onClick={duplicateUploadModal.onCancel}
+                className="toggle-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel Upload
+              </button>
+              <button
+                onClick={duplicateUploadModal.onConfirm}
+                className="upload-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Proceed Anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2A.3: Safe Raw File Deletion Confirmation Modal */}
+      {deleteFileModal.isOpen && deleteFileModal.file && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '100%',
+          background: 'rgba(0, 0, 0, 0.75)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          zIndex: 10001,
+          padding: '1rem'
+        }}>
+          <div className="card" style={{
+            width: '100%',
+            maxWidth: '560px',
+            padding: '2rem',
+            background: 'rgba(30, 30, 47, 0.98)',
+            border: '1px solid rgba(239, 68, 68, 0.45)',
+            borderRadius: '16px',
+            boxShadow: '0 10px 40px rgba(0, 0, 0, 0.55)'
+          }}>
+            <h3 style={{ color: '#ff8a80', margin: '0 0 0.5rem 0', fontSize: '1.25rem', fontWeight: 700 }}>
+              Confirm File Deletion
+            </h3>
+            <p style={{ color: 'var(--text-secondary)', margin: '0 0 1rem 0', fontSize: '0.88rem' }}>
+              Review the deletion impact carefully before removing this file from the dashboard.
+            </p>
+
+            <div style={{
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: '10px',
+              padding: '0.9rem 1rem',
+              marginBottom: '1rem',
+              fontSize: '0.84rem',
+              color: '#e2e8f0',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.55rem'
+            }}>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>File Name:</span>{' '}
+                <strong>{deleteFileModal.file.name}</strong>
+              </div>
+              <div>
+                <span style={{ color: 'var(--text-secondary)' }}>Category:</span>{' '}
+                <strong style={{ color: '#ba54f5' }}>{deleteFileModal.category}</strong>
+              </div>
+              <div>
+                <span style={{ color: 'var(--text-secondary)' }}>Affected Records:</span>{' '}
+                <strong>{formatNumber(deleteFileModal.totalRecords)}</strong>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Date Range:</span>{' '}
+                <strong>{deleteFileModal.dateRange}</strong>
+              </div>
+            </div>
+
+            {deleteFileModal.chunkGroup.length > 1 && (
+              <div style={{
+                background: 'rgba(255, 193, 7, 0.1)',
+                border: '1px solid rgba(255, 193, 7, 0.35)',
+                borderRadius: '10px',
+                padding: '0.75rem 1rem',
+                marginBottom: '1rem',
+                color: '#ffd54f',
+                fontSize: '0.83rem',
+                lineHeight: 1.5
+              }}>
+                <strong>Chunk-Group Protection Active:</strong> This file is part of a {deleteFileModal.chunkGroup.length}-part chunked upload. To prevent broken partial datasets, confirming will remove all {deleteFileModal.chunkGroup.length} parts together.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+              <button
+                onClick={() => setDeleteFileModal({ isOpen: false, file: null, chunkGroup: [], category: 'Sales', totalRecords: 0, dateRange: 'Unknown', isDeleting: false })}
+                disabled={deleteFileModal.isDeleting}
+                className="toggle-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmSafeDeleteFile}
+                disabled={deleteFileModal.isDeleting}
+                className="upload-btn"
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 1.25rem',
+                  background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
+                  color: '#ffffff',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  cursor: deleteFileModal.isDeleting ? 'not-allowed' : 'pointer',
+                  opacity: deleteFileModal.isDeleting ? 0.65 : 1
+                }}
+              >
+                {deleteFileModal.isDeleting
+                  ? 'Deleting...'
+                  : deleteFileModal.chunkGroup.length > 1
+                    ? `Delete All ${deleteFileModal.chunkGroup.length} Parts`
+                    : 'Confirm Delete'}
               </button>
             </div>
           </div>

@@ -7,6 +7,8 @@
 const DB_NAME = 'DynoDashboardDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'file_cache';
+const MAX_CACHE_ENTRIES = 250;
+const MAX_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 let dbPromise = null;
 
@@ -124,6 +126,7 @@ export async function saveFilesToCache(files) {
     const tx = db.transaction([STORE_NAME], 'readwrite');
     const store = tx.objectStore(STORE_NAME);
 
+    const nowMs = Date.now();
     files.forEach((file) => {
       if (!file || !file.id || !Array.isArray(file.data) || file.data.length === 0) return;
 
@@ -132,6 +135,8 @@ export async function saveFilesToCache(files) {
         id: file.id,
         name: file.name,
         upload_date: dateStr,
+        cachedAt: nowMs,
+        lastAccessedAt: nowMs,
         data: file.data
       });
     });
@@ -153,25 +158,60 @@ export async function saveFilesToCache(files) {
  */
 export async function pruneOldCache(activeIds) {
   const db = await getDB();
-  if (!db) return;
+  if (!db) return { deleted: 0 };
 
   try {
-    const validSet = activeIds instanceof Set ? activeIds : new Set(activeIds);
+    const validSet = activeIds instanceof Set ? activeIds : new Set(activeIds || []);
+    // Safety guard: never wipe cache if activeIds is empty (e.g., transient network failure)
+    if (validSet.size === 0) {
+      return { deleted: 0, skipped: 'empty_active_set' };
+    }
+
     const tx = db.transaction([STORE_NAME], 'readwrite');
     const store = tx.objectStore(STORE_NAME);
+    const nowMs = Date.now();
+    const retained = [];
+    let deleted = 0;
 
-    const cursorReq = store.openCursor();
-    cursorReq.onsuccess = (e) => {
-      const cursor = e.target.result;
-      if (cursor) {
-        if (!validSet.has(cursor.key)) {
-          cursor.delete();
+    await new Promise((resolve) => {
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (cursor) {
+          const val = cursor.value || {};
+          const age = val.cachedAt ? (nowMs - val.cachedAt) : 0;
+          if (!validSet.has(cursor.key) || age > MAX_CACHE_AGE_MS) {
+            cursor.delete();
+            deleted += 1;
+          } else {
+            retained.push({ key: cursor.key, ts: val.lastAccessedAt || val.cachedAt || 0 });
+          }
+          cursor.continue();
+        } else {
+          // Enforce bounded LRU cap (keep newest MAX_CACHE_ENTRIES)
+          if (retained.length > MAX_CACHE_ENTRIES) {
+            retained.sort((a, b) => a.ts - b.ts);
+            const overflow = retained.slice(0, retained.length - MAX_CACHE_ENTRIES);
+            overflow.forEach(item => {
+              store.delete(item.key);
+              deleted += 1;
+            });
+          }
+          resolve();
         }
-        cursor.continue();
-      }
-    };
+      };
+      cursorReq.onerror = () => resolve();
+    });
+
+    await new Promise((resolve) => {
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+      tx.onabort = resolve;
+    });
+    return { deleted };
   } catch (err) {
     console.warn('[dbCache] Prune error:', err);
+    return { deleted: 0 };
   }
 }
 

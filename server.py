@@ -7,21 +7,71 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 import os
-from auth_routes import auth_bp, require_admin, require_editor_or_admin, require_report_permission
+from auth_routes import auth_bp, require_admin, require_authenticated, require_editor_or_admin, require_report_permission
+
+
+def _load_local_env_once():
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_local_env_once()
+
+DEFAULT_ALLOWED_ORIGINS = [
+    "https://dyno-dashboard.up.railway.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def get_allowed_cors_origins():
+    raw_origins = os.environ.get("ALLOWED_ORIGINS", "").strip()
+    if raw_origins:
+        origins = [o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip() and o.strip() != "*"]
+        if origins:
+            return origins
+    return list(DEFAULT_ALLOWED_ORIGINS)
+
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("DYNO_MAX_CONTENT_MB", "50")) * 1024 * 1024
 CORS(
     app,
-    resources={r"/api/*": {"origins": "*"}},
+    resources={r"/api/*": {"origins": get_allowed_cors_origins()}},
     allow_headers=["Content-Type", "Authorization"],
     methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 )
+from safe_ops_routes import safe_ops_bp
+from finance_routes import finance_bp
+from intelligence_routes import intelligence_bp
 app.register_blueprint(auth_bp)
+app.register_blueprint(safe_ops_bp)
+app.register_blueprint(finance_bp)
+app.register_blueprint(intelligence_bp)
 
 @app.route('/api/generate_report', methods=['POST'])
 def generate_report():
     try:
-        payload = request.json
+        # Authenticate BEFORE parsing untrusted JSON body
+        _, pre_auth_err = require_authenticated(allow_password_change_pending=False)
+        if pre_auth_err:
+            return pre_auth_err
+
+        payload = request.get_json(silent=True)
         if not payload:
             return jsonify({"error": "No JSON payload provided"}), 400
 
@@ -243,14 +293,18 @@ def generate_report():
         )
 
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+        print(f"[Report Error] /api/generate_report failed: {type(e).__name__}")
+        return jsonify({"success": False, "error": "Failed to generate inventory report.", "code": "REPORT_ERROR"}), 500
 
 @app.route('/api/generate_weekly_business_report', methods=['POST'])
 def generate_weekly_business_report():
     try:
-        payload = request.json
+        # Authenticate BEFORE parsing untrusted JSON body
+        _, pre_auth_err = require_authenticated(allow_password_change_pending=False)
+        if pre_auth_err:
+            return pre_auth_err
+
+        payload = request.get_json(silent=True)
         if not payload:
             return jsonify({"error": "No JSON payload provided"}), 400
 
@@ -484,9 +538,8 @@ def generate_weekly_business_report():
         )
 
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+        print(f"[Report Error] /api/generate_weekly_business_report failed: {type(e).__name__}")
+        return jsonify({"success": False, "error": "Failed to generate weekly business report.", "code": "REPORT_ERROR"}), 500
 
 @app.route('/api/send_po_email', methods=['POST'])
 def send_po_email():
@@ -499,36 +552,26 @@ def send_po_email():
         from email.mime.text import MIMEText
         from email.mime.multipart import MIMEMultipart
 
-        # Load .env variables manually if .env exists
-        if os.path.exists('.env'):
-            with open('.env', 'r') as f:
-                for line in f:
-                    if '=' in line and not line.startswith('#'):
-                        parts = line.strip().split('=', 1)
-                        if len(parts) == 2:
-                            os.environ[parts[0].strip()] = parts[1].strip()
-
-        payload = request.json
+        payload = request.get_json(silent=True)
         if not payload:
             return jsonify({"error": "No payload provided"}), 400
 
-        recipient = payload.get('recipient')
-        subject = payload.get('subject')
-        body = payload.get('body')
+        recipient = str(payload.get('recipient') or '').strip()
+        subject = str(payload.get('subject') or '').strip()
+        body = str(payload.get('body') or '').strip()
 
-        if not recipient or not subject or not body:
-            return jsonify({"error": "Missing recipient, subject, or body in request payload"}), 400
+        if not recipient or '@' not in recipient or not subject or not body:
+            return jsonify({"error": "Valid recipient email, subject, and body are required."}), 400
 
-        sender_email = os.environ.get('SENDER_EMAIL')
-        app_password = os.environ.get('GMAIL_APP_PASSWORD')
+        sender_email = os.environ.get('SENDER_EMAIL', '').strip()
+        app_password = os.environ.get('GMAIL_APP_PASSWORD', '').strip()
 
         if not sender_email or not app_password:
             return jsonify({
-                "error": "Gmail sender credentials not found in backend environment.\n\n"
-                         "Please create a '.env' file in your project folder with these variables:\n"
-                         "SENDER_EMAIL=your_email@gmail.com\n"
-                         "GMAIL_APP_PASSWORD=your_16_digit_app_password"
-            }), 400
+                "success": False,
+                "error": "Email delivery is not configured on the backend server.",
+                "code": "EMAIL_NOT_CONFIGURED",
+            }), 503
 
         # Construct MIME Message
         msg = MIMEMultipart()
@@ -537,19 +580,19 @@ def send_po_email():
         msg['Subject'] = subject
         msg.attach(MIMEText(body, 'plain'))
 
-        # Connect to Gmail SMTP server
-        server = smtplib.SMTP('smtp.gmail.com', 587)
-        server.starttls()
-        server.login(sender_email, app_password)
-        server.sendmail(sender_email, recipient, msg.as_string())
-        server.quit()
+        # Connect to Gmail SMTP server with explicit timeout and verified TLS
+        import ssl
+        tls_ctx = ssl.create_default_context()
+        with smtplib.SMTP('smtp.gmail.com', 587, timeout=20) as smtp_srv:
+            smtp_srv.starttls(context=tls_ctx)
+            smtp_srv.login(sender_email, app_password)
+            smtp_srv.sendmail(sender_email, recipient, msg.as_string())
 
         return jsonify({"success": True, "message": "Email sent successfully!"})
 
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": f"Failed to send email: {str(e)}"}), 500
+        print(f"[Email Error] /api/send_po_email failed: {type(e).__name__}")
+        return jsonify({"success": False, "error": "Failed to send email. Please try again later.", "code": "EMAIL_ERROR"}), 500
 
 import threading
 import time
@@ -570,11 +613,14 @@ def start_background_sync_worker():
     t = threading.Thread(target=loop, daemon=True)
     t.start()
 
-# Start background sync worker for today's orders (can be disabled for isolated local testing)
-if os.environ.get('DYNO_DISABLE_BACKGROUND_SYNC', '0') != '1':
+# Start background sync worker ONLY on Railway production (never automatically on localhost)
+_is_railway_env = bool(os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('RAILWAY_PROJECT_ID'))
+_explicit_enable = os.environ.get('DYNO_ENABLE_BACKGROUND_SYNC', '0').strip() == '1'
+_explicit_disable = os.environ.get('DYNO_DISABLE_BACKGROUND_SYNC', '0').strip() == '1'
+if (_is_railway_env or _explicit_enable) and not _explicit_disable:
     start_background_sync_worker()
 
-@app.route('/api/sync', methods=['GET', 'POST'])
+@app.route('/api/sync', methods=['POST'])
 def trigger_realtime_sync_route():
     _, auth_err = require_editor_or_admin()
     if auth_err:
@@ -582,10 +628,15 @@ def trigger_realtime_sync_route():
     try:
         res = execute_sync()
         return jsonify(res)
+    except PermissionError as e:
+        return jsonify({"success": False, "error": str(e), "code": "ISOLATED_MODE"}), 403
+    except RuntimeError:
+        return jsonify({"success": False, "error": "Uniware synchronization is not configured on this server.", "code": "SYNC_NOT_CONFIGURED"}), 503
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        print(f"[Sync Error] /api/sync failed: {type(e).__name__}")
+        return jsonify({"success": False, "error": "Real-time synchronization failed. Please try again later.", "code": "SYNC_ERROR"}), 500
 
-@app.route('/api/reconcile-yesterday', methods=['GET', 'POST'])
+@app.route('/api/reconcile-yesterday', methods=['POST'])
 def trigger_reconcile_yesterday_route():
     _, auth_err = require_editor_or_admin()
     if auth_err:

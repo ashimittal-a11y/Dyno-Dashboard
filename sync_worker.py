@@ -1,59 +1,164 @@
-import ssl
-try:
-    ssl._create_default_https_context = ssl._create_unverified_context
-except Exception:
-    pass
-
 """
 Standalone 24/7 Real-Time Sync Worker in Pure Python for Railway Backend
 Ingests live Uniware orders from 12:01 AM IST to present with full pagination,
 applies dynamic Myntra discount pricing, and updates Supabase.
+
+All credentials are loaded strictly from backend environment variables.
 """
 
 import json
-import re
-import time
 import math
-from datetime import datetime, timezone, timedelta
-import urllib.request
+import os
+import re
+import ssl
+import threading
+import time
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
-SUPABASE_URL = "https://vvruwxrhwppozvrprcix.supabase.co"
-SUPABASE_KEY = "sb_publishable_wEN47XUvThFsrpIZcPX35A_xkPbdJQ1"
-ADMIN_EMAIL = "manannegi17@gmail.com"
-ADMIN_PASSWORD = "Manan@dyno@17"
 
-UNIWARE_URL = "https://purpleunited.unicommerce.com"
-UNIWARE_USER = "ecommerce@purpleunited.in"
-UNIWARE_PASS = "Toothless@2024@"
+def _build_verified_ssl_context():
+    """Return a strictly verified TLS context (never disables certificate checks)."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
-# Global token cache
+
+_SSL_CTX = _build_verified_ssl_context()
+
+
+def _load_env_file_once():
+    """Safely populate unset os.environ keys from local .env during local development."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_env_file_once()
+
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://vvruwxrhwppozvrprcix.supabase.co").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+ADMIN_EMAIL = os.environ.get("SUPABASE_ADMIN_EMAIL", "").strip()
+ADMIN_PASSWORD = os.environ.get("SUPABASE_ADMIN_PASSWORD", "").strip()
+
+UNIWARE_URL = os.environ.get("UNIWARE_URL", "https://purpleunited.unicommerce.com").strip().rstrip("/")
+UNIWARE_USER = os.environ.get("UNIWARE_USERNAME", "").strip()
+UNIWARE_PASS = os.environ.get("UNIWARE_PASSWORD", "").strip()
+
+# Global thread-safe token cache
+_token_lock = threading.Lock()
 _token_cache = {"token": None, "expires_at": 0}
+
+
+def _get_supabase_apikey():
+    return (
+        os.environ.get("SUPABASE_SERVICE_ROLE_KEY", SUPABASE_SERVICE_ROLE_KEY).strip()
+        or os.environ.get("SUPABASE_KEY", SUPABASE_KEY).strip()
+    )
+
+
+def is_uniware_configured():
+    """Return True when required backend Uniware credentials are present in env."""
+    return bool(
+        os.environ.get("UNIWARE_USERNAME", UNIWARE_USER).strip()
+        and os.environ.get("UNIWARE_PASSWORD", UNIWARE_PASS).strip()
+    )
+
+
+def is_isolated_local_mode():
+    """Block accidental production Supabase/Uniware writes in isolated local dev/test sessions."""
+    if os.environ.get("DYNO_ISOLATED_MODE", "").strip() == "1":
+        return True
+    if os.environ.get("DYNO_BLOCK_PROD_WRITES", "").strip() == "1":
+        return True
+    is_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
+    is_gha = os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true"
+    if not is_railway and not is_gha and os.environ.get("DYNO_ALLOW_PROD_WRITES", "0").strip() != "1":
+        return True
+    return False
+
 
 def get_uniware_token(force_refresh=False):
     now = time.time()
-    if not force_refresh and _token_cache["token"] and now < _token_cache["expires_at"] - 60:
-        return _token_cache["token"]
+    with _token_lock:
+        if not force_refresh and _token_cache["token"] and now < _token_cache["expires_at"] - 60:
+            return _token_cache["token"]
 
-    url = f"{UNIWARE_URL}/oauth/token?grant_type=password&client_id=my-trusted-client&username={urllib.parse.quote(UNIWARE_USER)}&password={urllib.parse.quote(UNIWARE_PASS)}"
+    user = os.environ.get("UNIWARE_USERNAME", UNIWARE_USER).strip()
+    pwd = os.environ.get("UNIWARE_PASSWORD", UNIWARE_PASS).strip()
+    base_url = os.environ.get("UNIWARE_URL", UNIWARE_URL).strip().rstrip("/")
+    if not user or not pwd:
+        raise RuntimeError(
+            "Uniware credentials are not configured. Set UNIWARE_USERNAME and UNIWARE_PASSWORD in backend environment variables."
+        )
+
+    url = (
+        f"{base_url}/oauth/token?grant_type=password&client_id=my-trusted-client"
+        f"&username={urllib.parse.quote(user)}&password={urllib.parse.quote(pwd)}"
+    )
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode('utf-8'))
-        _token_cache["token"] = data["access_token"]
-        _token_cache["expires_at"] = now + data.get("expires_in", 3600)
-        return _token_cache["token"]
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            access_token = data["access_token"]
+            expires_in = data.get("expires_in", 3600)
+            with _token_lock:
+                _token_cache["token"] = access_token
+                _token_cache["expires_at"] = time.time() + expires_in
+            return access_token
+    except Exception as exc:
+        raise RuntimeError(f"Uniware OAuth token request failed ({type(exc).__name__}).") from None
+
 
 def get_supabase_admin_token():
-    url = f"{SUPABASE_URL}/auth/v1/token?grant_type=password"
-    payload = json.dumps({"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}).encode('utf-8')
-    req = urllib.request.Request(url, data=payload, headers={
-        "apikey": SUPABASE_KEY,
-        "Content-Type": "application/json"
-    })
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode('utf-8'))
-        return data["access_token"]
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", SUPABASE_SERVICE_ROLE_KEY).strip()
+    if service_key:
+        return service_key
+
+    sb_url = os.environ.get("SUPABASE_URL", SUPABASE_URL).strip().rstrip("/")
+    sb_key = os.environ.get("SUPABASE_KEY", SUPABASE_KEY).strip()
+    email = os.environ.get("SUPABASE_ADMIN_EMAIL", ADMIN_EMAIL).strip()
+    pwd = os.environ.get("SUPABASE_ADMIN_PASSWORD", ADMIN_PASSWORD).strip()
+    if not sb_key or not email or not pwd:
+        raise RuntimeError(
+            "Supabase backend credentials are not configured. Set SUPABASE_SERVICE_ROLE_KEY (recommended) "
+            "or SUPABASE_KEY, SUPABASE_ADMIN_EMAIL, and SUPABASE_ADMIN_PASSWORD in backend environment variables."
+        )
+
+    url = f"{sb_url}/auth/v1/token?grant_type=password"
+    payload = json.dumps({"email": email, "password": pwd}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "apikey": sb_key,
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data["access_token"]
+    except Exception as exc:
+        raise RuntimeError(f"Supabase backend authentication failed ({type(exc).__name__}).") from None
 
 def get_today_start_ist():
     # 00:00:00 IST
@@ -125,7 +230,7 @@ def search_all_uniware_orders(from_date, to_date):
             })
 
             try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=45, context=_SSL_CTX) as resp:
                     data = json.loads(resp.read().decode('utf-8'))
                     elements = data.get("elements", [])
                     total_records = data.get("totalRecords", 0)
@@ -159,7 +264,7 @@ def fetch_single_order(code, max_retries=2):
                 "Accept": "application/json",
                 "Authorization": f"Bearer {token}"
             })
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
                 if data.get("successful") and "saleOrderDTO" in data:
                     return data["saleOrderDTO"]
@@ -431,7 +536,7 @@ def get_uniware_order_count(from_date, to_date):
                 "Accept": "application/json",
                 "Authorization": f"Bearer {token}"
             })
-            with urllib.request.urlopen(req, timeout=25) as resp:
+            with urllib.request.urlopen(req, timeout=25, context=_SSL_CTX) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
                 return int(data.get("totalRecords", 0))
         except Exception as e:
@@ -502,10 +607,10 @@ def purge_obsolete_realtime_files(admin_token, all_files):
         try:
             del_req = urllib.request.Request(
                 f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{fid}",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"},
+                headers={"apikey": _get_supabase_apikey(), "Authorization": f"Bearer {admin_token}"},
                 method="DELETE"
             )
-            with urllib.request.urlopen(del_req, timeout=20) as resp:
+            with urllib.request.urlopen(del_req, timeout=20, context=_SSL_CTX) as resp:
                 print(f"[Auto-Purge] Deleted obsolete synced file ID {fid}")
         except Exception as e:
             print(f"[Auto-Purge] Error deleting file {fid}: {e}")
@@ -516,6 +621,32 @@ def execute_sync():
     If a manual file for today's date has already been uploaded, skips sync and purges any synced file.
     Also purges any past [REALTIME_SYNC] file whose manual file has been uploaded.
     """
+    if is_isolated_local_mode():
+        raise PermissionError(
+            "Live production Uniware synchronization is blocked in isolated local development mode."
+        )
+    from data_integrity import is_sync_reliability_enabled
+    from sync_reliability import get_sync_lease_store
+    _lease_store = get_sync_lease_store() if is_sync_reliability_enabled() else None
+    _lease_owner = None
+    if _lease_store is not None:
+        _acquired, _lease = _lease_store.acquire(lock_name="realtime_sales_sync")
+        if not _acquired:
+            return {
+                "success": True,
+                "skipped": True,
+                "code": "SYNC_IN_PROGRESS",
+                "reason": "Synchronization is already in progress by another worker.",
+            }
+        _lease_owner = _lease["owner_id"]
+    try:
+        return _execute_sync_unlocked()
+    finally:
+        if _lease_store is not None and _lease_owner:
+            _lease_store.release("realtime_sales_sync", _lease_owner)
+
+
+def _execute_sync_unlocked():
     timestamp = datetime.now(timezone.utc).isoformat()
     print(f"\n[{timestamp}] [Python Sync] Checking real-time sync for today...")
 
@@ -524,9 +655,9 @@ def execute_sync():
     # 1. Fetch current files in Supabase
     get_req = urllib.request.Request(
         f"{SUPABASE_URL}/rest/v1/uploaded_files?select=id,name,record_count,upload_date&order=upload_date.desc&limit=200",
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"}
+        headers={"apikey": _get_supabase_apikey(), "Authorization": f"Bearer {admin_token}"}
     )
-    with urllib.request.urlopen(get_req, timeout=30) as resp:
+    with urllib.request.urlopen(get_req, timeout=30, context=_SSL_CTX) as resp:
         all_files = json.loads(resp.read().decode('utf-8'))
 
     # 2. Purge any obsolete [REALTIME_SYNC] files whose manual files are already uploaded
@@ -552,10 +683,10 @@ def execute_sync():
             try:
                 del_req = urllib.request.Request(
                     f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{f['id']}",
-                    headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {admin_token}"},
+                    headers={"apikey": _get_supabase_apikey(), "Authorization": f"Bearer {admin_token}"},
                     method="DELETE"
                 )
-                with urllib.request.urlopen(del_req, timeout=20):
+                with urllib.request.urlopen(del_req, timeout=20, context=_SSL_CTX):
                     print(f"[Python Sync] Deleted {file_name} because manual file was uploaded.")
             except Exception as e:
                 print(f"[Python Sync] Error deleting: {e}")
@@ -578,6 +709,11 @@ def execute_sync():
     print(f"[Python Sync] Fetched {len(orders)} order details.")
 
     rows = transform_all_orders(orders)
+    from data_integrity import deduplicate_order_lines, is_sync_reliability_enabled
+    if is_sync_reliability_enabled():
+        rows, dedup_stats = deduplicate_order_lines(rows)
+        if dedup_stats["duplicates_removed"] > 0:
+            print(f"[Python Sync] Removed {dedup_stats['duplicates_removed']} duplicate order line(s) by orderItemCode.")
     print(f"[Python Sync] Generated {len(rows)} normalized rows.")
 
     # Save/upsert to Supabase
@@ -596,29 +732,167 @@ def execute_sync():
             f"{SUPABASE_URL}/rest/v1/uploaded_files?id=eq.{file_id}",
             data=json.dumps(new_file_entry).encode('utf-8'),
             headers={
-                "apikey": SUPABASE_KEY,
+                "apikey": _get_supabase_apikey(),
                 "Authorization": f"Bearer {admin_token}",
                 "Content-Type": "application/json"
             },
             method="PATCH"
         )
-        with urllib.request.urlopen(update_req, timeout=30) as resp:
+        with urllib.request.urlopen(update_req, timeout=30, context=_SSL_CTX) as resp:
             print(f"[Python Sync] Successfully updated '{file_name}' ({len(rows)} rows) in Supabase!")
     else:
         insert_req = urllib.request.Request(
             f"{SUPABASE_URL}/rest/v1/uploaded_files",
             data=json.dumps([new_file_entry]).encode('utf-8'),
             headers={
-                "apikey": SUPABASE_KEY,
+                "apikey": _get_supabase_apikey(),
                 "Authorization": f"Bearer {admin_token}",
                 "Content-Type": "application/json"
             },
             method="POST"
         )
-        with urllib.request.urlopen(insert_req, timeout=30) as resp:
+        with urllib.request.urlopen(insert_req, timeout=30, context=_SSL_CTX) as resp:
             print(f"[Python Sync] Successfully inserted '{file_name}' ({len(rows)} rows) in Supabase!")
 
     return {"success": True, "orders": len(orders), "rows": len(rows)}
+
+def execute_sync_pipeline(
+    fetch_orders_fn,
+    persist_rows_fn,
+    lease_store=None,
+    lock_name="realtime_sales_sync",
+    lock_ttl_seconds=600,
+    max_retries=3,
+    retry_base_delay=0.5,
+    sleep_fn=time.sleep,
+    file_name=None,
+):
+    """
+    Phase 2A.2 Reliable & Idempotent Synchronization Pipeline:
+    1. Acquires cross-process synchronization lease (rejects concurrent overlapping runs cleanly).
+    2. Fetches orders using bounded exponential-backoff retry & timeout recovery.
+    3. Normalizes orders via existing `transform_all_orders` (unchanged pricing & channel logic).
+    4. Deduplicates confirmed duplicate order lines by `orderItemCode` (preserving repeated SKUs).
+    5. Computes canonical SHA-256 payload checksum — skips redundant writes when identical to last run.
+    6. Always releases lease in `finally` (and stale leases auto-expire on crash/interruption).
+    """
+    import uuid
+    from data_integrity import compute_rows_checksum, deduplicate_order_lines
+    from sync_reliability import execute_with_retry, get_sync_lease_store
+
+    store = lease_store or get_sync_lease_store()
+    run_id = uuid.uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat()
+    target_name = file_name or get_today_realtime_file_name()
+
+    acquired, lease = store.acquire(lock_name=lock_name, ttl_seconds=lock_ttl_seconds)
+    if not acquired:
+        return {
+            "success": True,
+            "skipped": True,
+            "code": "SYNC_IN_PROGRESS",
+            "reason": "Synchronization is already in progress by another worker.",
+            "active_lock_owner": lease.get("owner_id"),
+            "lock_expires_at": lease.get("expires_at"),
+        }
+
+    owner_id = lease["owner_id"]
+    store.record_run(run_id, lock_name, status="running", started_at=started_at)
+    try:
+        orders, fetch_attempts = execute_with_retry(
+            fetch_orders_fn,
+            max_retries=max_retries,
+            base_delay=retry_base_delay,
+            sleep_fn=sleep_fn,
+        )
+        orders = orders or []
+        if not orders:
+            finished_at = datetime.now(timezone.utc).isoformat()
+            store.record_run(run_id, lock_name, status="succeeded", checksum=None, orders=0, rows=0, dups=0, started_at=started_at, finished_at=finished_at)
+            return {
+                "success": True,
+                "orders": 0,
+                "rows": 0,
+                "duplicates_removed": 0,
+                "attempts": fetch_attempts,
+                "idempotent_noop": False,
+            }
+
+        raw_rows = transform_all_orders(orders)
+        deduped_rows, dedup_stats = deduplicate_order_lines(raw_rows)
+        payload_checksum = compute_rows_checksum(deduped_rows)
+
+        prev_checksum = store.get_last_successful_checksum(lock_name=lock_name)
+        if prev_checksum and prev_checksum == payload_checksum:
+            finished_at = datetime.now(timezone.utc).isoformat()
+            store.record_run(
+                run_id,
+                lock_name,
+                status="succeeded",
+                checksum=payload_checksum,
+                orders=len(orders),
+                rows=len(deduped_rows),
+                dups=dedup_stats["duplicates_removed"],
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+            return {
+                "success": True,
+                "idempotent_noop": True,
+                "file_name": target_name,
+                "orders": len(orders),
+                "rows": len(deduped_rows),
+                "duplicates_removed": dedup_stats["duplicates_removed"],
+                "missing_id_count": dedup_stats["missing_id_count"],
+                "checksum": payload_checksum,
+                "attempts": fetch_attempts,
+            }
+
+        persist_result, persist_attempts = execute_with_retry(
+            lambda: persist_rows_fn(target_name, deduped_rows, payload_checksum),
+            max_retries=max_retries,
+            base_delay=retry_base_delay,
+            sleep_fn=sleep_fn,
+        )
+        finished_at = datetime.now(timezone.utc).isoformat()
+        store.record_run(
+            run_id,
+            lock_name,
+            status="succeeded",
+            checksum=payload_checksum,
+            orders=len(orders),
+            rows=len(deduped_rows),
+            dups=dedup_stats["duplicates_removed"],
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        return {
+            "success": True,
+            "idempotent_noop": False,
+            "file_name": target_name,
+            "orders": len(orders),
+            "rows": len(deduped_rows),
+            "duplicates_removed": dedup_stats["duplicates_removed"],
+            "missing_id_count": dedup_stats["missing_id_count"],
+            "checksum": payload_checksum,
+            "attempts": fetch_attempts,
+            "persist_attempts": persist_attempts,
+            "persist_result": persist_result,
+        }
+    except Exception as exc:
+        finished_at = datetime.now(timezone.utc).isoformat()
+        store.record_run(
+            run_id,
+            lock_name,
+            status="failed",
+            started_at=started_at,
+            finished_at=finished_at,
+            error_type=type(exc).__name__,
+        )
+        raise
+    finally:
+        store.release(lock_name=lock_name, owner_id=owner_id)
+
 
 def audit_and_reconcile_yesterday(admin_token=None, threshold_diff=10, force=False):
     # Yesterday reconciliation disabled per user instruction. Manual Excel upload handles yesterday.
