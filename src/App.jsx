@@ -2016,23 +2016,6 @@ Dyno Dashboard Auto-Mail`
     setIsFY25Loading(false);
   };
 
-  // Automatically hydrate FY25 historical data in the background after primary FY26 data loads
-  // so Executive YoY Growth and Historical Comparisons populate without manual clicks.
-  useEffect(() => {
-    if (!session || isFY25Loaded || isFY25Loading || downloadProgress.active) return;
-    if (!hasSectionAccess('previous_years')) return;
-    if (!uploadedFiles || uploadedFiles.length === 0 || data.length === 0) return;
-    const unloadedFy25 = uploadedFiles.filter(f => isFY25File(f.name) && (!f.data || f.data.length === 0));
-    if (unloadedFy25.length === 0) {
-      setIsFY25Loaded(true);
-      return;
-    }
-    const timer = setTimeout(() => {
-      loadFY25Data().catch(() => {});
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [session, isFY25Loaded, isFY25Loading, downloadProgress.active, uploadedFiles, data.length]);
-
   const validateConsecutiveMonths = (fromMonth, toMonth) => {
     const months = [
       "April", "May", "June", "July", "August", "September", "October", "November", "December",
@@ -4179,6 +4162,23 @@ Dyno Dashboard Auto-Mail`
     const fyTag = selectedFY && selectedFY !== 'All' ? `FY ${selectedFY}` : 'All Dates';
     return { executiveReferenceDate: maxAll, selectedPeriodLabel: `${fyTag} (All Dates)` };
   }, [startDate, endDate, selectedDate, selectedMonth, selectedFY, filteredData, data, nonDateFilteredSalesData]);
+
+  // Automatically hydrate FY25 historical data in the background after primary FY26 data loads
+  // so Executive YoY Growth and Historical Comparisons populate without manual clicks.
+  useEffect(() => {
+    if (!session || isFY25Loaded || isFY25Loading || downloadProgress.active) return;
+    if (!hasSectionAccess('previous_years')) return;
+    if (!uploadedFiles || uploadedFiles.length === 0 || data.length === 0) return;
+    const unloadedFy25 = uploadedFiles.filter(f => isFY25File(f.name) && (!f.data || f.data.length === 0));
+    if (unloadedFy25.length === 0) {
+      setIsFY25Loaded(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      loadFY25Data().catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [session, isFY25Loaded, isFY25Loading, downloadProgress.active, uploadedFiles, data.length]);
 
   const filteredReturnData = useMemo(() => {
     let effectiveStart = startDate;
