@@ -30,6 +30,7 @@ const DynoActionsSection = lazy(() => import('./components/DynoActionsSection.js
 const DynoPredictSection = lazy(() => import('./components/DynoPredictSection.jsx').then(m => ({ default: m.DynoPredictSection })));
 const DynoAiSection = lazy(() => import('./components/DynoAiSection.jsx').then(m => ({ default: m.DynoAiSection })));
 const GrowthIntelligencePanel = lazy(() => import('./components/GrowthIntelligencePanel.jsx').then(m => ({ default: m.GrowthIntelligencePanel })));
+const PerformanceIntelligenceSection = lazy(() => import('./components/PerformanceIntelligenceSection.jsx').then(m => ({ default: m.PerformanceIntelligenceSection })));
 import { exportDyno2IntelligentReport } from './sales/intelligentReportsExport.js';
 import {
   ADMIN_EMAIL,
@@ -8145,13 +8146,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
 
             {activePage === 'performance_intelligence' && (
-              <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance &amp; Growth Intelligence...</div>}>
-                <GrowthIntelligencePanel
+              <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance Intelligence Decision Cockpit...</div>}>
+                <PerformanceIntelligenceSection
                   salesData={filteredData}
                   allSalesData={nonDateFilteredSalesData}
                   returnData={filteredReturnData}
                   cancellationData={filteredCancellationData}
                   fy25SalesData={nonDateFilteredFy25Data}
+                  goals={GOALS}
                   referenceDate={executiveReferenceDate}
                   selectedPeriodLabel={selectedPeriodLabel}
                 />
