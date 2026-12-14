@@ -5965,7 +5965,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             <div className="glowing-text-avatar" title={authProfile?.email || (userRole === 'admin' ? ADMIN_EMAIL : userRole === 'editor' ? 'Editor' : 'Reader')}>
               <span>
-                {userInitials}
+                PUK
               </span>
             </div>
           </div>

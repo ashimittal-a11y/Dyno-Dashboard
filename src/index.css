@@ -1596,7 +1596,8 @@ tr:hover td {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
+  min-width: 52px;
+  padding: 0 8px;
   height: 42px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
