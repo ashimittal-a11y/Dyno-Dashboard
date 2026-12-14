@@ -9,7 +9,11 @@ import threading
 from collections import deque
 from flask import Blueprint, jsonify, request
 from auth_store import (
+    EDITOR_ELIGIBLE_SECTIONS,
+    EDITOR_ELIGIBLE_SECTION_SET,
     EDITOR_OPERATIONAL_SECTIONS,
+    READER_ELIGIBLE_SECTIONS,
+    READER_ELIGIBLE_SECTION_SET,
     VALID_SECTIONS,
     VALID_SECTION_SET,
     allowed_categories_for_permissions,
@@ -329,7 +333,13 @@ def admin_list_users():
     role_filter = request.args.get("role", "")
     try:
         users = get_auth_store().list_users(search_query=q, status_filter=status_filter, role_filter=role_filter)
-        return jsonify({"success": True, "users": users, "valid_sections": list(VALID_SECTIONS)}), 200
+        return jsonify({
+            "success": True,
+            "users": users,
+            "valid_sections": list(VALID_SECTIONS),
+            "assignable_sections": list(READER_ELIGIBLE_SECTIONS),
+            "editor_eligible_sections": list(EDITOR_ELIGIBLE_SECTIONS),
+        }), 200
     except Exception as e:
         return _safe_server_error("admin_list_users", e, code="STORE_ERROR", user_message="Failed to load users.")
 
@@ -499,16 +509,22 @@ def reader_check_access(section_key):
         return err_resp
     if principal["role"] == "admin":
         return jsonify({"success": True, "authorized": True, "role": "admin"}), 200
+    perms = set(principal.get("permissions") or [])
     if principal["role"] == "editor":
-        if section_key in VALID_SECTION_SET or section_key in EDITOR_OPERATIONAL_SECTIONS:
+        if section_key == "user_management":
+            return _error_response(
+                f"Administrator privileges are required to access '{section_key}'.",
+                code="ADMIN_REQUIRED",
+                status=403,
+            )
+        if section_key in EDITOR_ELIGIBLE_SECTION_SET and section_key in perms:
             return jsonify({"success": True, "authorized": True, "role": "editor", "section": section_key}), 200
         return _error_response(
-            f"Administrator privileges are required to access '{section_key}'.",
-            code="ADMIN_REQUIRED",
+            f"Access denied to section '{section_key}'.",
+            code="SECTION_PERMISSION_DENIED",
             status=403,
         )
-    perms = set(principal.get("permissions") or [])
-    if section_key not in VALID_SECTION_SET or section_key not in perms:
+    if section_key not in READER_ELIGIBLE_SECTION_SET or section_key not in perms:
         return _error_response(
             f"Access denied to section '{section_key}'.",
             code="SECTION_PERMISSION_DENIED",
@@ -544,7 +560,7 @@ def reader_list_files():
                 code="NO_SECTIONS_AUTHORIZED",
                 status=403,
             )
-        if section_filter and section_filter not in VALID_SECTION_SET:
+        if section_filter and section_filter not in READER_ELIGIBLE_SECTION_SET:
             return _error_response("Invalid or restricted section requested.", code="SECTION_PERMISSION_DENIED", status=403)
         allowed_cats = allowed_categories_for_permissions(perms, section_filter=section_filter)
         if allowed_cats is None:
@@ -612,7 +628,7 @@ def reader_fetch_files_batch():
                 code="NO_SECTIONS_AUTHORIZED",
                 status=403,
             )
-        if section_filter and section_filter not in VALID_SECTION_SET:
+        if section_filter and section_filter not in READER_ELIGIBLE_SECTION_SET:
             return _error_response("Invalid or restricted section requested.", code="SECTION_PERMISSION_DENIED", status=403)
         allowed_cats = allowed_categories_for_permissions(perms, section_filter=section_filter)
         if allowed_cats is None:

@@ -115,7 +115,7 @@ class TestSupabaseReadIsolatedWriteAuthStore(unittest.TestCase):
         self.assertIsNone(err)
         self.assertTrue(res["token"].startswith("dyno_r_"))
         self.assertEqual(res["user"]["role"], "editor")
-        self.assertEqual(len(res["user"]["permissions"]), 9)
+        self.assertEqual(len(res["user"]["permissions"]), 11)
 
         bad, _, bad_st = self.store.authenticate_reader_login("ashi.mittal@purpleunited.com", "WrongPass999")
         self.assertIsNone(bad)

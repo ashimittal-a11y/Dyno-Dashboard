@@ -47,6 +47,64 @@ export const ADMIN_ONLY_SECTIONS = [
   { key: 'user_management', label: 'User Management', slug: '/user-management' },
 ];
 
+// Authoritative DYNO 2.0 Permission Registry grouped by exact sidebar category (5 groups, 18 sections)
+export const DYNO_PERMISSION_GROUPS = [
+  {
+    key: 'business',
+    title: 'Business Overview',
+    sections: [
+      { key: 'dashboard', label: 'Executive Dashboard', description: 'Executive Command Centre, Sales Overview KPIs, charts & SKU performance', readerEligible: true, editorEligible: true },
+      { key: 'finance', label: 'Finance & Profitability', description: 'Gross vs Net revenue, validated returns, cancellations & unit economics', readerEligible: true, editorEligible: true },
+      { key: 'trends', label: 'Sales Intelligence', description: 'Daily & monthly sales performance trends and WoW/MoM/YoY momentum', readerEligible: true, editorEligible: true },
+      { key: 'goals', label: 'Business Planning', description: 'FY 2026-27 target vs achievement tracking & month-end pacing', readerEligible: true, editorEligible: true },
+    ],
+  },
+  {
+    key: 'product',
+    title: 'Product & Operations',
+    sections: [
+      { key: 'inventory', label: 'Merchandising & Inventory', description: 'Inventory health, DRR, stock cover, stockout risks & PO planning', readerEligible: true, editorEligible: true },
+      { key: 'product_level', label: 'Product 360°', description: 'Unified SKU-level intelligence, sizes, returns & marketplace breakdown', readerEligible: true, editorEligible: true },
+      { key: 'insights', label: 'Marketplace Analytics', description: 'Top performers, normalized marketplaces & category insights', readerEligible: true, editorEligible: true },
+    ],
+  },
+  {
+    key: 'growth',
+    title: 'Growth Intelligence',
+    sections: [
+      { key: 'performance_intelligence', label: 'Performance Intelligence', description: 'Cross-channel growth drivers, velocity leaders & category mix', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'previous_years', label: 'Historical Intelligence', description: 'FY25 historical sales archive & Year-over-Year comparison analytics', readerEligible: true, editorEligible: true },
+    ],
+  },
+  {
+    key: 'smart',
+    title: 'Smart Intelligence',
+    isSmart: true,
+    sections: [
+      { key: 'dyno_pulse', label: 'Dyno Pulse', description: 'Business health monitoring & executive pulse indicators (default-deny)', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'dyno_radar', label: 'Dyno Radar', description: '6-sector anomaly, risk & opportunity detection radar (default-deny)', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'dyno_actions', label: 'Dyno Actions', description: 'Advisory decision queue & action tracking workflow (default-deny)', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'dyno_predict', label: 'Dyno Predict', description: 'Backtested revenue forecasting & What-If simulator (default-deny)', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'dyno_ai', label: 'Dyno AI', description: 'Deterministic grounded business assistant (default-deny)', readerEligible: true, editorEligible: true, isNewV2: true },
+    ],
+  },
+  {
+    key: 'system',
+    title: 'System & Management',
+    sections: [
+      { key: 'intelli_report', label: 'Intelligent Reports', description: 'Generate & download Excel reports for authorized sections', readerEligible: true, editorEligible: true },
+      { key: 'raw_files', label: 'Data Management', description: 'Upload, inspect & manage raw sales, inventory and launch files', readerEligible: false, editorEligible: true, editorOnly: true },
+      { key: 'reco', label: 'Reconciliation Centre', description: 'Reconcile daily live Uniware sync against actual sales uploads', readerEligible: false, editorEligible: true, editorOnly: true },
+      { key: 'user_management', label: 'Admin & Access Control', description: 'Manage users, roles, permissions & audit logs (Administrator only)', readerEligible: false, editorEligible: false, adminOnly: true },
+    ],
+  },
+];
+
+export const ALL_PERMISSION_SECTIONS = DYNO_PERMISSION_GROUPS.flatMap((g) => g.sections);
+export const READER_ELIGIBLE_KEYS = ALL_PERMISSION_SECTIONS.filter((s) => s.readerEligible).map((s) => s.key);
+export const EDITOR_ELIGIBLE_KEYS = ALL_PERMISSION_SECTIONS.filter((s) => s.editorEligible).map((s) => s.key);
+export const PERMISSION_LABEL_MAP = Object.fromEntries(ALL_PERMISSION_SECTIONS.map((s) => [s.key, s.label]));
+
 export const ALL_SECTION_SLUGS = {
   ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
   performance_intelligence: '/performance-intelligence',

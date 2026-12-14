@@ -70,7 +70,7 @@ export const DynoSidebar = ({
       key: 'growth',
       title: 'GROWTH INTELLIGENCE',
       items: [
-        { page: 'performance_intelligence', label: 'Performance Intelligence', icon: Star, visible: hasSectionAccess('insights') },
+        { page: 'performance_intelligence', label: 'Performance Intelligence', icon: Star, visible: hasSectionAccess('performance_intelligence') },
         { page: 'previous_years', label: 'Historical Intelligence', icon: Database, visible: hasSectionAccess('previous_years') },
       ],
     },
@@ -88,8 +88,8 @@ export const DynoSidebar = ({
       title: 'SYSTEM & MANAGEMENT',
       items: [
         { page: 'intelli_report', label: 'Intelligent Reports', icon: Cpu, visible: hasSectionAccess('intelli_report') },
-        { page: 'raw_files', label: 'Data Management', icon: FileText, visible: canOperate },
-        { page: 'reco', label: 'Reconciliation Centre', icon: RefreshCw, visible: canOperate },
+        { page: 'raw_files', label: 'Data Management', icon: FileText, visible: canOperate && hasSectionAccess('raw_files') },
+        { page: 'reco', label: 'Reconciliation Centre', icon: RefreshCw, visible: canOperate && hasSectionAccess('reco') },
         { page: 'user_management', label: 'Admin & Access Control', icon: Users, visible: userRole === 'admin' },
       ],
     },

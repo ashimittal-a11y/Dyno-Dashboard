@@ -21,6 +21,10 @@ import {
 import {
   ASSIGNABLE_ROLES,
   DASHBOARD_SECTIONS,
+  DYNO_PERMISSION_GROUPS,
+  EDITOR_ELIGIBLE_KEYS,
+  PERMISSION_LABEL_MAP,
+  READER_ELIGIBLE_KEYS,
   adminCreateUser,
   adminFetchAuditLogs,
   adminFetchUsers,
@@ -33,8 +37,143 @@ import {
 } from '../auth/authClient';
 import './UserManagementSection.css';
 
-const SECTION_LABEL_MAP = Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.label]));
-const ALL_SECTION_KEYS = DASHBOARD_SECTIONS.map((s) => s.key);
+const SECTION_LABEL_MAP = PERMISSION_LABEL_MAP;
+const getEligibleKeysForRole = (role) => (role === 'editor' ? EDITOR_ELIGIBLE_KEYS : READER_ELIGIBLE_KEYS);
+const isSectionEligibleForRole = (sec, role) => (role === 'editor' ? Boolean(sec.editorEligible) : Boolean(sec.readerEligible));
+
+const GroupedPermissionPicker = ({ role, selectedPermissions, onChangePermissions }) => {
+  const eligibleKeys = getEligibleKeysForRole(role);
+  const selectedEligibleCount = selectedPermissions.filter((k) => eligibleKeys.includes(k)).length;
+
+  const toggleSingle = (key) => {
+    if (!eligibleKeys.includes(key)) return;
+    if (selectedPermissions.includes(key)) {
+      onChangePermissions(selectedPermissions.filter((p) => p !== key));
+    } else {
+      onChangePermissions([...selectedPermissions, key]);
+    }
+  };
+
+  const toggleCategory = (group) => {
+    const groupEligible = group.sections.filter((s) => isSectionEligibleForRole(s, role)).map((s) => s.key);
+    if (groupEligible.length === 0) return;
+    const allSelected = groupEligible.every((k) => selectedPermissions.includes(k));
+    if (allSelected) {
+      onChangePermissions(selectedPermissions.filter((k) => !groupEligible.includes(k)));
+    } else {
+      const next = new Set(selectedPermissions);
+      groupEligible.forEach((k) => next.add(k));
+      onChangePermissions(Array.from(next));
+    }
+  };
+
+  return (
+    <div>
+      <div className="um-perm-header" style={{ marginBottom: '0.75rem' }}>
+        <label style={{ margin: 0 }}>
+          Authorized DYNO 2.0 Sections ({selectedEligibleCount} / {eligibleKeys.length} eligible selected)
+        </label>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="um-secondary-btn"
+            onClick={() => onChangePermissions([...eligibleKeys])}
+          >
+            Select All Eligible Sections
+          </button>
+          <button
+            type="button"
+            className="um-secondary-btn"
+            onClick={() => onChangePermissions([])}
+          >
+            Clear All
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+        {DYNO_PERMISSION_GROUPS.map((group) => {
+          const groupEligible = group.sections.filter((s) => isSectionEligibleForRole(s, role)).map((s) => s.key);
+          const groupSelectedCount = groupEligible.filter((k) => selectedPermissions.includes(k)).length;
+          const allGroupSelected = groupEligible.length > 0 && groupSelectedCount === groupEligible.length;
+
+          return (
+            <div
+              key={group.key}
+              style={{
+                border: group.isSmart ? '1px solid rgba(186, 84, 245, 0.35)' : '1px solid rgba(255, 255, 255, 0.08)',
+                borderRadius: '10px',
+                padding: '0.75rem',
+                background: group.isSmart ? 'rgba(186, 84, 245, 0.05)' : 'rgba(255, 255, 255, 0.015)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem', gap: '0.5rem' }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: group.isSmart ? '#d8b4fe' : '#e2e8f0' }}>
+                  {group.title}{' '}
+                  <span style={{ fontWeight: 500, color: '#94a3b8' }}>
+                    ({groupSelectedCount}/{groupEligible.length} eligible)
+                  </span>
+                </div>
+                {groupEligible.length > 0 && (
+                  <button
+                    type="button"
+                    className="um-secondary-btn"
+                    style={{ padding: '0.2rem 0.6rem', fontSize: '0.72rem' }}
+                    onClick={() => toggleCategory(group)}
+                  >
+                    {allGroupSelected ? 'Clear Category' : 'Select Category'}
+                  </button>
+                )}
+              </div>
+
+              <div className="um-perm-grid">
+                {group.sections.map((sec) => {
+                  const eligible = isSectionEligibleForRole(sec, role);
+                  const checked = eligible && selectedPermissions.includes(sec.key);
+                  return (
+                    <label
+                      key={sec.key}
+                      className={`um-perm-item ${checked ? 'checked' : ''} ${!eligible ? 'locked' : ''}`}
+                      style={!eligible ? { opacity: 0.52, cursor: 'not-allowed' } : undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!eligible}
+                        onChange={() => toggleSingle(sec.key)}
+                      />
+                      <div>
+                        <div className="um-perm-label" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          <span>{sec.label}</span>
+                          {sec.isNewV2 && (
+                            <span style={{ fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(186, 84, 245, 0.22)', color: '#e9d5ff' }}>
+                              DYNO 2.0
+                            </span>
+                          )}
+                          {sec.adminOnly && (
+                            <span style={{ fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(253, 93, 147, 0.18)', color: '#fda4af' }}>
+                              Admin Only
+                            </span>
+                          )}
+                          {sec.editorOnly && !eligible && (
+                            <span style={{ fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', background: 'rgba(251, 191, 36, 0.16)', color: '#fde68a' }}>
+                              Editor / Admin Only
+                            </span>
+                          )}
+                        </div>
+                        <div className="um-perm-desc">{sec.description}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 const formatDateTime = (iso) => {
   if (!iso) return 'Never';
@@ -173,18 +312,8 @@ export const UserManagementSection = ({ adminToken }) => {
     setCreateForm((prev) => ({
       ...prev,
       role: nextRole,
-      // Auto-select all dashboard sections for Full Access (Editor); reset to default-deny for Reader
-      permissions: nextRole === 'editor' ? [...ALL_SECTION_KEYS] : []
-    }));
-  };
-
-  const toggleCreatePerm = (key) => {
-    if (createForm.role === 'editor') return;
-    setCreateForm((prev) => ({
-      ...prev,
-      permissions: prev.permissions.includes(key)
-        ? prev.permissions.filter((p) => p !== key)
-        : [...prev.permissions, key]
+      // Default Editor to all eligible sections (customizable); reset Reader to strict default-deny
+      permissions: nextRole === 'editor' ? [...EDITOR_ELIGIBLE_KEYS] : []
     }));
   };
 
@@ -193,9 +322,10 @@ export const UserManagementSection = ({ adminToken }) => {
     setModalError('');
     setIsSubmitting(true);
     try {
+      const eligible = getEligibleKeysForRole(createForm.role);
       const payload = {
         ...createForm,
-        permissions: createForm.role === 'editor' ? [...ALL_SECTION_KEYS] : createForm.permissions
+        permissions: createForm.permissions.filter((k) => eligible.includes(k))
       };
       const res = await adminCreateUser(payload, adminToken);
       setIsCreateOpen(false);
@@ -216,12 +346,15 @@ export const UserManagementSection = ({ adminToken }) => {
     setModalError('');
     setEditingUser(u);
     setSwitchedFromEditorToReader(false);
+    const normRole = u.role === 'editor' ? 'editor' : 'reader';
+    const eligible = getEligibleKeysForRole(normRole);
+    const existingPerms = Array.isArray(u.permissions) ? u.permissions.filter((k) => eligible.includes(k)) : [];
     setEditForm({
       full_name: u.full_name,
       email: u.email,
-      role: u.role === 'editor' ? 'editor' : 'reader',
+      role: normRole,
       status: u.status,
-      permissions: u.role === 'editor' ? [...ALL_SECTION_KEYS] : [...(u.permissions || [])]
+      permissions: existingPerms
     });
   };
 
@@ -232,7 +365,7 @@ export const UserManagementSection = ({ adminToken }) => {
       setEditForm((prev) => ({
         ...prev,
         role: 'editor',
-        permissions: [...ALL_SECTION_KEYS]
+        permissions: prev.permissions.length > 0 ? prev.permissions : [...EDITOR_ELIGIBLE_KEYS]
       }));
     } else {
       const wasEditor = editingUser?.role === 'editor' || editForm.role === 'editor';
@@ -245,19 +378,13 @@ export const UserManagementSection = ({ adminToken }) => {
           permissions: []
         }));
       } else {
-        setEditForm((prev) => ({ ...prev, role: 'reader' }));
+        setEditForm((prev) => ({
+          ...prev,
+          role: 'reader',
+          permissions: prev.permissions.filter((k) => READER_ELIGIBLE_KEYS.includes(k))
+        }));
       }
     }
-  };
-
-  const toggleEditPerm = (key) => {
-    if (editForm.role === 'editor') return;
-    setEditForm((prev) => ({
-      ...prev,
-      permissions: prev.permissions.includes(key)
-        ? prev.permissions.filter((p) => p !== key)
-        : [...prev.permissions, key]
-    }));
   };
 
   const handleEditSubmit = async (e) => {
@@ -266,9 +393,10 @@ export const UserManagementSection = ({ adminToken }) => {
     setModalError('');
     setIsSubmitting(true);
     try {
+      const eligible = getEligibleKeysForRole(editForm.role);
       const payload = {
         ...editForm,
-        permissions: editForm.role === 'editor' ? [...ALL_SECTION_KEYS] : editForm.permissions
+        permissions: editForm.permissions.filter((k) => eligible.includes(k))
       };
       await adminUpdateUser(editingUser.id, payload, adminToken);
       setEditingUser(null);
@@ -551,11 +679,9 @@ export const UserManagementSection = ({ adminToken }) => {
                       </td>
                       <td>
                         <div className="um-section-pills">
-                          {u.role === 'editor' ? (
-                            <span className="um-section-pill-editor">All Dashboard Sections (Full Operational Access)</span>
-                          ) : u.permissions && u.permissions.length > 0 ? (
+                          {u.permissions && u.permissions.length > 0 ? (
                             u.permissions.map((perm) => (
-                              <span key={perm} className="um-section-pill">
+                              <span key={perm} className={u.role === 'editor' ? 'um-section-pill-editor' : 'um-section-pill'}>
                                 {SECTION_LABEL_MAP[perm] || perm}
                               </span>
                             ))
@@ -784,51 +910,11 @@ export const UserManagementSection = ({ adminToken }) => {
                       <strong>Full Access (Editor):</strong> Automatically grants all dashboard sections, Excel uploads, Finance cancellation uploads, data editing, and report downloads. <strong>User Management remains Administrator-only.</strong>
                     </div>
                   )}
-                  <div className="um-perm-header">
-                    <label style={{ margin: 0 }}>
-                      {createForm.role === 'editor'
-                        ? `Authorized Dashboard Sections (${DASHBOARD_SECTIONS.length} / ${DASHBOARD_SECTIONS.length} — Auto-Selected for Full Access Editor)`
-                        : `Authorized Dashboard Sections (${createForm.permissions.length} / ${DASHBOARD_SECTIONS.length} selected — Default-Deny)`}
-                    </label>
-                    {createForm.role !== 'editor' && (
-                      <div style={{ display: 'flex', gap: '0.45rem' }}>
-                        <button
-                          type="button"
-                          className="um-secondary-btn"
-                          onClick={() => setCreateForm((p) => ({ ...p, permissions: [...ALL_SECTION_KEYS] }))}
-                        >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          className="um-secondary-btn"
-                          onClick={() => setCreateForm((p) => ({ ...p, permissions: [] }))}
-                        >
-                          Deselect All
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <div className="um-perm-grid">
-                    {DASHBOARD_SECTIONS.map((sec) => {
-                      const isEditor = createForm.role === 'editor';
-                      const checked = isEditor || createForm.permissions.includes(sec.key);
-                      return (
-                        <label key={sec.key} className={`um-perm-item ${checked ? 'checked' : ''} ${isEditor ? 'locked' : ''}`}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={isEditor}
-                            onChange={() => toggleCreatePerm(sec.key)}
-                          />
-                          <div>
-                            <div className="um-perm-label">{sec.label}</div>
-                            <div className="um-perm-desc">{sec.description}</div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <GroupedPermissionPicker
+                    role={createForm.role}
+                    selectedPermissions={createForm.permissions}
+                    onChangePermissions={(next) => setCreateForm((p) => ({ ...p, permissions: next }))}
+                  />
                 </div>
               </div>
 
@@ -920,51 +1006,11 @@ export const UserManagementSection = ({ adminToken }) => {
                       <strong>Switching from Editor to Reader:</strong> All editing, upload, and operational write privileges will be immediately revoked upon saving. Please explicitly select the read-only sections this Reader is allowed to view below.
                     </div>
                   )}
-                  <div className="um-perm-header">
-                    <label style={{ margin: 0 }}>
-                      {editForm.role === 'editor'
-                        ? `Authorized Dashboard Sections (${DASHBOARD_SECTIONS.length} / ${DASHBOARD_SECTIONS.length} — Full Access Editor)`
-                        : `Authorized Dashboard Sections (${editForm.permissions.length} / ${DASHBOARD_SECTIONS.length} selected)`}
-                    </label>
-                    {editForm.role !== 'editor' && (
-                      <div style={{ display: 'flex', gap: '0.45rem' }}>
-                        <button
-                          type="button"
-                          className="um-secondary-btn"
-                          onClick={() => setEditForm((p) => ({ ...p, permissions: [...ALL_SECTION_KEYS] }))}
-                        >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          className="um-secondary-btn"
-                          onClick={() => setEditForm((p) => ({ ...p, permissions: [] }))}
-                        >
-                          Deselect All
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <div className="um-perm-grid">
-                    {DASHBOARD_SECTIONS.map((sec) => {
-                      const isEditor = editForm.role === 'editor';
-                      const checked = isEditor || editForm.permissions.includes(sec.key);
-                      return (
-                        <label key={sec.key} className={`um-perm-item ${checked ? 'checked' : ''} ${isEditor ? 'locked' : ''}`}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={isEditor}
-                            onChange={() => toggleEditPerm(sec.key)}
-                          />
-                          <div>
-                            <div className="um-perm-label">{sec.label}</div>
-                            <div className="um-perm-desc">{sec.description}</div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <GroupedPermissionPicker
+                    role={editForm.role}
+                    selectedPermissions={editForm.permissions}
+                    onChangePermissions={(next) => setEditForm((p) => ({ ...p, permissions: next }))}
+                  />
                 </div>
               </div>
 
@@ -973,7 +1019,7 @@ export const UserManagementSection = ({ adminToken }) => {
                   Cancel
                 </button>
                 <button type="submit" className="um-primary-btn" disabled={isSubmitting}>
-                  {isSubmitting ? 'Saving...' : 'Save Changes'}
+                  {isSubmitting ? 'Saving...' : 'Save Permissions'}
                 </button>
               </div>
             </form>

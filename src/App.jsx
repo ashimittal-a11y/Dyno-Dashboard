@@ -632,16 +632,13 @@ function App() {
       return false; // Strictly Administrator-only
     }
     if (userRole === 'editor') {
-      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || SMART_INTELLIGENCE_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
+      if (Array.isArray(userPermissions) && userPermissions.length > 0) {
+        return userPermissions.includes(sectionKey);
+      }
+      return ALL_DASHBOARD_SECTION_KEYS.includes(sectionKey) || sectionKey === 'raw_files' || sectionKey === 'reco';
     }
     if (sectionKey === 'raw_files' || sectionKey === 'reco') {
       return false;
-    }
-    if (sectionKey === 'performance_intelligence') {
-      return hasSectionAccess('insights');
-    }
-    if (SMART_INTELLIGENCE_KEYS.includes(sectionKey)) {
-      return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
     }
     return Array.isArray(userPermissions) && userPermissions.includes(sectionKey);
   };

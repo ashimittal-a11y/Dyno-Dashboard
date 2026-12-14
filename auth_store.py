@@ -109,9 +109,10 @@ VALID_SECTIONS = (
 )
 VALID_SECTION_SET = frozenset(VALID_SECTIONS)
 
-# Optional DYNO 2.0 Smart Intelligence sections (default-deny for Readers unless explicitly authorized;
+# DYNO 2.0 newly introduced sections (default-deny for Readers unless explicitly authorized;
 # granting an intelligence module NEVER expands underlying operational data categories)
 OPTIONAL_INTELLIGENCE_SECTIONS = (
+    "performance_intelligence",
     "dyno_pulse",
     "dyno_radar",
     "dyno_actions",
@@ -119,6 +120,11 @@ OPTIONAL_INTELLIGENCE_SECTIONS = (
     "dyno_ai",
 )
 ALL_ASSIGNABLE_SECTIONS = VALID_SECTIONS + OPTIONAL_INTELLIGENCE_SECTIONS
+READER_ELIGIBLE_SECTIONS = ALL_ASSIGNABLE_SECTIONS
+READER_ELIGIBLE_SECTION_SET = frozenset(READER_ELIGIBLE_SECTIONS)
+EDITOR_ELIGIBLE_SECTIONS = ALL_ASSIGNABLE_SECTIONS + ("raw_files", "reco")
+EDITOR_ELIGIBLE_SECTION_SET = frozenset(EDITOR_ELIGIBLE_SECTIONS)
+ALL_SECTIONS_WITH_ADMIN = EDITOR_ELIGIBLE_SECTIONS + ("user_management",)
 
 # Strict least-privilege mapping from dashboard section -> uploaded_files categories
 # Note: 'intelli_report' and 'dyno_*' intelligence sections intentionally grant NO extra raw data
@@ -128,6 +134,7 @@ SECTION_DATA_CATEGORIES = {
     "finance": frozenset({"sales_current", "returns", "cancellations"}),
     "trends": frozenset({"sales_current", "returns"}),
     "insights": frozenset({"sales_current"}),
+    "performance_intelligence": frozenset({"sales_current"}),
     "inventory": frozenset({"sales_current", "inventory", "launch_dates"}),
     "product_level": frozenset({"sales_current", "returns", "inventory"}),
     "goals": frozenset({"sales_current"}),
@@ -208,12 +215,19 @@ def validate_assignable_role(role):
     return norm
 
 
-def sanitize_sections(sections):
-    """Filter section list to canonical valid keys preserving canonical order (default-deny)."""
+def sanitize_sections(sections, role="reader"):
+    """Filter section list to canonical valid keys for the given role preserving canonical order (default-deny)."""
     if not isinstance(sections, (list, tuple, set)):
         return []
     incoming = {str(s).strip() for s in sections if isinstance(s, str)}
-    return [s for s in ALL_ASSIGNABLE_SECTIONS if s in incoming]
+    norm_role = str(role or "reader").strip().lower()
+    if norm_role == "admin":
+        allowed = ALL_SECTIONS_WITH_ADMIN
+    elif norm_role == "editor":
+        allowed = EDITOR_ELIGIBLE_SECTIONS
+    else:
+        allowed = READER_ELIGIBLE_SECTIONS
+    return [s for s in allowed if s in incoming]
 
 
 def sanitize_audit_details(details):
@@ -259,7 +273,7 @@ def classify_uploaded_file(file_name):
 
 def allowed_categories_for_permissions(permissions, section_filter=None):
     """Compute allowed file categories for a reader's active permissions (least privilege)."""
-    perm_set = {p for p in (permissions or []) if p in VALID_SECTION_SET}
+    perm_set = {p for p in (permissions or []) if p in READER_ELIGIBLE_SECTION_SET}
     if section_filter:
         if section_filter not in perm_set:
             return None  # Explicitly unauthorized section
@@ -273,7 +287,22 @@ def allowed_categories_for_permissions(permissions, section_filter=None):
 def _public_user_dict(user_row, permissions):
     """Serialize user record safely — NEVER includes password_hash or session secrets."""
     role = user_row["role"]
-    effective_perms = list(VALID_SECTIONS) if role in ("admin", "editor") else sanitize_sections(permissions)
+    if role == "admin":
+        effective_perms = list(ALL_SECTIONS_WITH_ADMIN)
+    elif role == "editor":
+        cleaned = sanitize_sections(permissions, role="editor")
+        if cleaned:
+            # Preserve backward compatibility for legacy Editors created before DYNO 2.0
+            # who only had the original 9 VALID_SECTIONS stored without explicit operational keys
+            cleaned_set = set(cleaned)
+            if set(VALID_SECTIONS).issubset(cleaned_set) and not (cleaned_set & set(OPTIONAL_INTELLIGENCE_SECTIONS)) and not (cleaned_set & EDITOR_OPERATIONAL_SECTIONS):
+                effective_perms = sanitize_sections(list(cleaned_set | EDITOR_OPERATIONAL_SECTIONS), role="editor")
+            else:
+                effective_perms = cleaned
+        else:
+            effective_perms = list(EDITOR_ELIGIBLE_SECTIONS)
+    else:
+        effective_perms = sanitize_sections(permissions, role="reader")
     return {
         "id": user_row["id"],
         "full_name": user_row["full_name"],
@@ -355,7 +384,7 @@ def verify_supabase_admin_token(bearer_token):
             "role": "admin",
             "status": "active",
             "must_change_password": False,
-            "permissions": list(VALID_SECTIONS),
+            "permissions": list(ALL_SECTIONS_WITH_ADMIN),
         }
         with _admin_jwt_lock:
             _admin_jwt_cache[token_key] = {
@@ -481,15 +510,15 @@ class SqliteAuthStore:
             finally:
                 conn.close()
 
-    def _get_permissions_locked(self, conn, user_id):
+    def _get_permissions_locked(self, conn, user_id, role="editor"):
         rows = conn.execute(
             "SELECT section_key FROM user_section_permissions WHERE user_id = ?",
             (user_id,),
         ).fetchall()
-        return sanitize_sections([r["section_key"] for r in rows])
+        return sanitize_sections([r["section_key"] for r in rows], role=role)
 
-    def _replace_permissions_locked(self, conn, user_id, permissions, admin_email):
-        clean_perms = sanitize_sections(permissions)
+    def _replace_permissions_locked(self, conn, user_id, permissions, admin_email, role="reader"):
+        clean_perms = sanitize_sections(permissions, role=role)
         now = utc_now_iso()
         conn.execute("DELETE FROM user_section_permissions WHERE user_id = ?", (user_id,))
         for section_key in clean_perms:
@@ -577,8 +606,12 @@ class SqliteAuthStore:
             raise ValueError(pw_err)
         norm_role = validate_assignable_role(role)
         norm_status = "inactive" if str(status or "active").strip().lower() == "inactive" else "active"
-        # Full Access (Editor) automatically receives all dashboard sections; Reader uses default-deny
-        clean_perms = list(VALID_SECTIONS) if norm_role == "editor" else sanitize_sections(permissions)
+        # Editor receives explicitly assigned sections (or all eligible sections if none specified); Reader uses strict default-deny
+        if norm_role == "editor":
+            explicit_ed = sanitize_sections(permissions, role="editor")
+            clean_perms = explicit_ed if explicit_ed else list(EDITOR_ELIGIBLE_SECTIONS)
+        else:
+            clean_perms = sanitize_sections(permissions, role="reader")
 
         now = utc_now_iso()
         user_id = str(uuid.uuid4())
@@ -601,7 +634,7 @@ class SqliteAuthStore:
                     """,
                     (user_id, full_name, norm_email, pw_hash, norm_role, norm_status, normalize_email(admin_email), now, now),
                 )
-                self._replace_permissions_locked(conn, user_id, clean_perms, normalize_email(admin_email))
+                self._replace_permissions_locked(conn, user_id, clean_perms, normalize_email(admin_email), role=norm_role)
                 self._log_audit_locked(
                     conn,
                     admin_email,
@@ -660,19 +693,27 @@ class SqliteAuthStore:
                         raise ValueError("Status must be 'active' or 'inactive'.")
                     new_status = st_val
 
-                # Enforce strict role-switching permission rules:
-                # - Switching to Editor: automatically grants all dashboard sections
-                # - Switching from Editor to Reader: requires explicit permissions list (never retains old editor full access)
+                # Role-aware section permission assignment:
+                # - Editor can have explicit custom sections (from EDITOR_ELIGIBLE_SECTIONS) or default to all eligible sections when promoted
+                # - Downgrading Editor -> Reader requires explicit permission selection (no silent inheritance)
+                # - Reader updates apply explicit sanitized permission list (READER_ELIGIBLE_SECTIONS only)
                 if new_role == "editor":
-                    target_perms = list(VALID_SECTIONS)
-                    should_update_perms = True
+                    if "permissions" in updates and isinstance(updates["permissions"], list):
+                        target_perms = sanitize_sections(updates["permissions"], role="editor")
+                        should_update_perms = True
+                    elif old_user["role"] != "editor":
+                        target_perms = list(EDITOR_ELIGIBLE_SECTIONS)
+                        should_update_perms = True
+                    else:
+                        target_perms = old_perms
+                        should_update_perms = False
                 elif old_user["role"] == "editor" and new_role == "reader":
                     if "permissions" not in updates or not isinstance(updates["permissions"], list):
                         raise ValueError("When switching from Editor to Reader, you must explicitly select permitted sections.")
-                    target_perms = sanitize_sections(updates["permissions"])
+                    target_perms = sanitize_sections(updates["permissions"], role="reader")
                     should_update_perms = True
                 elif "permissions" in updates and updates["permissions"] is not None:
-                    target_perms = sanitize_sections(updates["permissions"])
+                    target_perms = sanitize_sections(updates["permissions"], role="reader")
                     should_update_perms = True
                 else:
                     target_perms = old_perms
@@ -690,7 +731,7 @@ class SqliteAuthStore:
 
                 new_perms = old_perms
                 if should_update_perms:
-                    new_perms = self._replace_permissions_locked(conn, user_id, target_perms, normalize_email(admin_email))
+                    new_perms = self._replace_permissions_locked(conn, user_id, target_perms, normalize_email(admin_email), role=new_role)
 
                 if new_status == "inactive":
                     self._revoke_user_sessions_locked(conn, user_id)
@@ -743,7 +784,7 @@ class SqliteAuthStore:
                 conn.close()
 
     def set_permissions(self, user_id, permissions, admin_email):
-        return self.update_user(user_id, {"permissions": sanitize_sections(permissions)}, admin_email)
+        return self.update_user(user_id, {"permissions": permissions}, admin_email)
 
     def set_status(self, user_id, status, admin_email):
         return self.update_user(user_id, {"status": status}, admin_email)
@@ -1046,12 +1087,12 @@ class SupabaseAuthStore:
         url = f"{SUPABASE_URL}/rest/v1/{path}"
         return _http_json(url, method=method, headers=self._headers(prefer=prefer), payload=payload, timeout=20)
 
-    def _get_permissions(self, user_id):
+    def _get_permissions(self, user_id, role="editor"):
         rows = self._rest(f"user_section_permissions?user_id=eq.{urllib.parse.quote(user_id)}&select=section_key") or []
-        return sanitize_sections([r["section_key"] for r in rows])
+        return sanitize_sections([r["section_key"] for r in rows], role=role)
 
-    def _replace_permissions(self, user_id, permissions, admin_email):
-        clean_perms = sanitize_sections(permissions)
+    def _replace_permissions(self, user_id, permissions, admin_email, role="reader"):
+        clean_perms = sanitize_sections(permissions, role=role)
         self._rest(f"user_section_permissions?user_id=eq.{urllib.parse.quote(user_id)}", method="DELETE")
         if clean_perms:
             now = utc_now_iso()
@@ -1139,7 +1180,11 @@ class SupabaseAuthStore:
             raise ValueError(pw_err)
         norm_role = validate_assignable_role(role)
         norm_status = "inactive" if str(status or "active").strip().lower() == "inactive" else "active"
-        clean_perms = list(VALID_SECTIONS) if norm_role == "editor" else sanitize_sections(permissions)
+        if norm_role == "editor":
+            explicit_ed = sanitize_sections(permissions, role="editor")
+            clean_perms = explicit_ed if explicit_ed else list(EDITOR_ELIGIBLE_SECTIONS)
+        else:
+            clean_perms = sanitize_sections(permissions, role="reader")
 
         existing = self._rest(f"dashboard_users?email=eq.{urllib.parse.quote(norm_email)}&select=id") or []
         if existing:
@@ -1161,7 +1206,7 @@ class SupabaseAuthStore:
             "last_login_at": None,
         }
         self._rest("dashboard_users", method="POST", payload=[entry])
-        self._replace_permissions(user_id, clean_perms, admin_email)
+        self._replace_permissions(user_id, clean_perms, admin_email, role=norm_role)
         self._log_audit(
             admin_email,
             user_id,
@@ -1209,15 +1254,22 @@ class SupabaseAuthStore:
             new_status = st_val
 
         if new_role == "editor":
-            target_perms = list(VALID_SECTIONS)
-            should_update_perms = True
+            if "permissions" in updates and isinstance(updates["permissions"], list):
+                target_perms = sanitize_sections(updates["permissions"], role="editor")
+                should_update_perms = True
+            elif old_user["role"] != "editor":
+                target_perms = list(EDITOR_ELIGIBLE_SECTIONS)
+                should_update_perms = True
+            else:
+                target_perms = old_perms
+                should_update_perms = False
         elif old_user["role"] == "editor" and new_role == "reader":
             if "permissions" not in updates or not isinstance(updates["permissions"], list):
                 raise ValueError("When switching from Editor to Reader, you must explicitly select permitted sections.")
-            target_perms = sanitize_sections(updates["permissions"])
+            target_perms = sanitize_sections(updates["permissions"], role="reader")
             should_update_perms = True
         elif "permissions" in updates and updates["permissions"] is not None:
-            target_perms = sanitize_sections(updates["permissions"])
+            target_perms = sanitize_sections(updates["permissions"], role="reader")
             should_update_perms = True
         else:
             target_perms = old_perms
@@ -1232,7 +1284,7 @@ class SupabaseAuthStore:
 
         new_perms = old_perms
         if should_update_perms:
-            new_perms = self._replace_permissions(user_id, target_perms, admin_email)
+            new_perms = self._replace_permissions(user_id, target_perms, admin_email, role=new_role)
 
         if new_status == "inactive":
             self._revoke_user_sessions(user_id)
@@ -1276,7 +1328,7 @@ class SupabaseAuthStore:
         return self.get_user_by_id(user_id)
 
     def set_permissions(self, user_id, permissions, admin_email):
-        return self.update_user(user_id, {"permissions": sanitize_sections(permissions)}, admin_email)
+        return self.update_user(user_id, {"permissions": permissions}, admin_email)
 
     def set_status(self, user_id, status, admin_email):
         return self.update_user(user_id, {"status": status}, admin_email)
@@ -1575,11 +1627,11 @@ class SupabaseReadIsolatedWriteAuthStore:
         rows = self._remote_get(f"dashboard_users?email=eq.{urllib.parse.quote(norm_email)}&select=*") or []
         return rows[0] if rows else None
 
-    def _get_remote_permissions(self, user_id):
+    def _get_remote_permissions(self, user_id, role="editor"):
         rows = self._remote_get(
             f"user_section_permissions?user_id=eq.{urllib.parse.quote(str(user_id))}&select=section_key"
         ) or []
-        return sanitize_sections([r["section_key"] for r in rows])
+        return sanitize_sections([r["section_key"] for r in rows], role=role)
 
     def _revoke_overlay_sessions(self, user_id):
         with self._lock:
@@ -1642,7 +1694,7 @@ class SupabaseReadIsolatedWriteAuthStore:
                 merged["updated_at"] = ov["updated_at"]
             if ov.get("permissions_json") is not None:
                 try:
-                    perms = sanitize_sections(json.loads(ov["permissions_json"]))
+                    perms = sanitize_sections(json.loads(ov["permissions_json"]), role=merged.get("role", "reader"))
                 except Exception:
                     perms = []
         merged["last_login_at"] = _latest_iso(merged.get("last_login_at"), login_meta_iso)
@@ -1820,15 +1872,22 @@ class SupabaseReadIsolatedWriteAuthStore:
             new_status = st_val
 
         if new_role == "editor":
-            target_perms = list(VALID_SECTIONS)
-            should_update_perms = True
+            if "permissions" in updates and isinstance(updates["permissions"], list):
+                target_perms = sanitize_sections(updates["permissions"], role="editor")
+                should_update_perms = True
+            elif old_user["role"] != "editor":
+                target_perms = list(EDITOR_ELIGIBLE_SECTIONS)
+                should_update_perms = True
+            else:
+                target_perms = old_perms
+                should_update_perms = False
         elif old_user["role"] == "editor" and new_role == "reader":
             if "permissions" not in updates or not isinstance(updates["permissions"], list):
                 raise ValueError("When switching from Editor to Reader, you must explicitly select permitted sections.")
-            target_perms = sanitize_sections(updates["permissions"])
+            target_perms = sanitize_sections(updates["permissions"], role="reader")
             should_update_perms = True
         elif "permissions" in updates and updates["permissions"] is not None:
-            target_perms = sanitize_sections(updates["permissions"])
+            target_perms = sanitize_sections(updates["permissions"], role="reader")
             should_update_perms = True
         else:
             target_perms = old_perms
@@ -1900,7 +1959,7 @@ class SupabaseReadIsolatedWriteAuthStore:
         return self.get_user_by_id(user_id)
 
     def set_permissions(self, user_id, permissions, admin_email):
-        return self.update_user(user_id, {"permissions": sanitize_sections(permissions)}, admin_email)
+        return self.update_user(user_id, {"permissions": permissions}, admin_email)
 
     def set_status(self, user_id, status, admin_email):
         return self.update_user(user_id, {"status": status}, admin_email)
