@@ -522,7 +522,7 @@ class SqliteAuthStore:
     def _revoke_user_sessions_locked(self, conn, user_id):
         conn.execute("UPDATE user_sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0", (user_id,))
 
-    def list_users(self, search_query="", status_filter=""):
+    def list_users(self, search_query="", status_filter="", role_filter=""):
         with self._lock:
             conn = self._connect()
             try:
@@ -534,13 +534,16 @@ class SqliteAuthStore:
 
                 q = (search_query or "").strip().lower()
                 st = (status_filter or "").strip().lower()
+                rf = (role_filter or "").strip().lower()
                 result = []
                 for r in rows:
                     u = _public_user_dict(dict(r), perms_by_user.get(r["id"], []))
                     if st in ("active", "inactive") and u["status"] != st:
                         continue
+                    if rf in ("reader", "editor", "admin") and u["role"] != rf:
+                        continue
                     if q:
-                        haystack = f"{u['full_name']} {u['email']} {u['status']} {' '.join(u['permissions'])}".lower()
+                        haystack = f"{u['full_name']} {u['email']} {u['role']} {u['status']} {' '.join(u['permissions'])}".lower()
                         if q not in haystack:
                             continue
                     result.append(u)
@@ -1092,7 +1095,7 @@ class SupabaseAuthStore:
             payload={"revoked": True},
         )
 
-    def list_users(self, search_query="", status_filter=""):
+    def list_users(self, search_query="", status_filter="", role_filter=""):
         users = self._rest("dashboard_users?select=*&order=created_at.desc") or []
         perm_rows = self._rest("user_section_permissions?select=user_id,section_key") or []
         perms_by_user = {}
@@ -1101,13 +1104,16 @@ class SupabaseAuthStore:
 
         q = (search_query or "").strip().lower()
         st = (status_filter or "").strip().lower()
+        rf = (role_filter or "").strip().lower()
         result = []
         for r in users:
             u = _public_user_dict(r, perms_by_user.get(r["id"], []))
             if st in ("active", "inactive") and u["status"] != st:
                 continue
+            if rf in ("reader", "editor", "admin") and u["role"] != rf:
+                continue
             if q:
-                haystack = f"{u['full_name']} {u['email']} {u['status']} {' '.join(u['permissions'])}".lower()
+                haystack = f"{u['full_name']} {u['email']} {u['role']} {u['status']} {' '.join(u['permissions'])}".lower()
                 if q not in haystack:
                     continue
             result.append(u)
@@ -1474,6 +1480,733 @@ class SupabaseAuthStore:
 
 
 # =============================================================================
+# 3. SUPABASE READ-ONLY DIRECTORY + ISOLATED SQLITE OVERLAY (DYNO 2.0 Preview)
+# =============================================================================
+def _latest_iso(iso_a, iso_b):
+    if not iso_a:
+        return iso_b
+    if not iso_b:
+        return iso_a
+    try:
+        dt_a = datetime.fromisoformat(str(iso_a).replace("Z", "+00:00"))
+        dt_b = datetime.fromisoformat(str(iso_b).replace("Z", "+00:00"))
+        return iso_a if dt_a >= dt_b else iso_b
+    except Exception:
+        return iso_a if str(iso_a) >= str(iso_b) else iso_b
+
+
+class SupabaseReadIsolatedWriteAuthStore:
+    """
+    Hybrid auth store for isolated DYNO 2.0 environments:
+    - Strictly READ-ONLY against production Supabase (dashboard_users,
+      user_section_permissions, user_audit_logs). NEVER issues POST/PATCH/DELETE
+      to production Supabase.
+    - Existing production users appear automatically with preserved roles,
+      statuses, section permissions, creation dates, last login details,
+      and existing password hashes for login verification.
+    - All DYNO 2.0 sessions, login timestamps, new test users, preview edits,
+      and preview audit events are stored exclusively in an isolated local
+      SQLite overlay database so production authentication and live Dyno
+      remain 100% untouched.
+    """
+
+    def __init__(self, db_path, remote_store=None):
+        self.db_path = db_path
+        self._remote = remote_store or SupabaseAuthStore()
+        self._local = SqliteAuthStore(db_path)
+        self._lock = threading.RLock()
+        self._init_overlay_schema()
+
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=15, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+
+    def _init_overlay_schema(self):
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    PRAGMA journal_mode = WAL;
+                    CREATE TABLE IF NOT EXISTS overlay_sessions (
+                        id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        created_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_overlay_sessions_token ON overlay_sessions(token_hash);
+                    CREATE INDEX IF NOT EXISTS idx_overlay_sessions_user ON overlay_sessions(user_id);
+
+                    CREATE TABLE IF NOT EXISTS overlay_login_meta (
+                        user_id TEXT PRIMARY KEY,
+                        last_login_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS overlay_user_overrides (
+                        user_id TEXT PRIMARY KEY,
+                        full_name TEXT NULL,
+                        email TEXT NULL,
+                        password_hash TEXT NULL,
+                        role TEXT NULL,
+                        status TEXT NULL,
+                        must_change_password INTEGER NULL,
+                        permissions_json TEXT NULL,
+                        updated_at TEXT NULL
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _remote_get(self, path):
+        """Strictly GET-only wrapper over production Supabase REST API."""
+        return self._remote._rest(path, method="GET")
+
+    def _get_remote_user_row(self, user_id):
+        rows = self._remote_get(f"dashboard_users?id=eq.{urllib.parse.quote(str(user_id))}&select=*") or []
+        return rows[0] if rows else None
+
+    def _get_remote_user_by_email(self, norm_email):
+        rows = self._remote_get(f"dashboard_users?email=eq.{urllib.parse.quote(norm_email)}&select=*") or []
+        return rows[0] if rows else None
+
+    def _get_remote_permissions(self, user_id):
+        rows = self._remote_get(
+            f"user_section_permissions?user_id=eq.{urllib.parse.quote(str(user_id))}&select=section_key"
+        ) or []
+        return sanitize_sections([r["section_key"] for r in rows])
+
+    def _revoke_overlay_sessions(self, user_id):
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE overlay_sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0",
+                    (user_id,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _create_overlay_session(self, user_id):
+        raw_token = "dyno_r_" + secrets.token_urlsafe(48)
+        now_dt = datetime.now(timezone.utc)
+        expires_dt = now_dt + timedelta(hours=SESSION_TTL_HOURS)
+        now_iso = now_dt.isoformat()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO overlay_sessions (id, user_id, token_hash, created_at, expires_at, revoked)
+                    VALUES (?, ?, ?, ?, ?, 0)
+                    """,
+                    (str(uuid.uuid4()), user_id, hash_session_token(raw_token), now_iso, expires_dt.isoformat()),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO overlay_login_meta (user_id, last_login_at)
+                    VALUES (?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET last_login_at = excluded.last_login_at
+                    """,
+                    (user_id, now_iso),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return raw_token, now_iso, expires_dt.isoformat()
+
+    def _apply_overlay(self, remote_row, remote_perms, override_row, login_meta_iso):
+        merged = dict(remote_row)
+        perms = list(remote_perms or [])
+        if override_row:
+            ov = dict(override_row)
+            if ov.get("full_name") is not None:
+                merged["full_name"] = ov["full_name"]
+            if ov.get("email") is not None:
+                merged["email"] = ov["email"]
+            if ov.get("password_hash") is not None:
+                merged["password_hash"] = ov["password_hash"]
+            if ov.get("role") is not None:
+                merged["role"] = ov["role"]
+            if ov.get("status") is not None:
+                merged["status"] = ov["status"]
+            if ov.get("must_change_password") is not None:
+                merged["must_change_password"] = bool(ov["must_change_password"])
+            if ov.get("updated_at") is not None:
+                merged["updated_at"] = ov["updated_at"]
+            if ov.get("permissions_json") is not None:
+                try:
+                    perms = sanitize_sections(json.loads(ov["permissions_json"]))
+                except Exception:
+                    perms = []
+        merged["last_login_at"] = _latest_iso(merged.get("last_login_at"), login_meta_iso)
+        return merged, perms
+
+    def _log_local_audit(self, admin_email, target_user_id, target_user_email, action, details=None):
+        with self._local._lock:
+            conn = self._local._connect()
+            try:
+                self._local._log_audit_locked(conn, admin_email, target_user_id, target_user_email, action, details or {})
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _is_local_user(self, user_id):
+        return self._local.get_user_by_id(user_id) is not None
+
+    def list_users(self, search_query="", status_filter="", role_filter=""):
+        remote_users = self._remote_get("dashboard_users?select=*&order=created_at.desc") or []
+        remote_perm_rows = self._remote_get("user_section_permissions?select=user_id,section_key") or []
+        perms_by_user = {}
+        for pr in remote_perm_rows:
+            perms_by_user.setdefault(pr["user_id"], []).append(pr["section_key"])
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                ov_rows = conn.execute("SELECT * FROM overlay_user_overrides").fetchall()
+                overrides = {r["user_id"]: r for r in ov_rows}
+                lm_rows = conn.execute("SELECT user_id, last_login_at FROM overlay_login_meta").fetchall()
+                login_meta = {r["user_id"]: r["last_login_at"] for r in lm_rows}
+            finally:
+                conn.close()
+
+        combined = []
+        seen_ids = set()
+        seen_emails = set()
+
+        for r in remote_users:
+            uid = r["id"]
+            merged_row, merged_perms = self._apply_overlay(
+                r, perms_by_user.get(uid, []), overrides.get(uid), login_meta.get(uid)
+            )
+            pub = _public_user_dict(merged_row, merged_perms)
+            seen_ids.add(uid)
+            seen_emails.add(pub["email"].lower())
+            combined.append(pub)
+
+        for lu in self._local.list_users():
+            if lu["id"] in seen_ids or lu["email"].lower() in seen_emails:
+                continue
+            lu["last_login_at"] = _latest_iso(lu.get("last_login_at"), login_meta.get(lu["id"]))
+            seen_ids.add(lu["id"])
+            seen_emails.add(lu["email"].lower())
+            combined.append(lu)
+
+        combined.sort(key=lambda u: str(u.get("created_at") or ""), reverse=True)
+
+        q = (search_query or "").strip().lower()
+        st = (status_filter or "").strip().lower()
+        rf = (role_filter or "").strip().lower()
+        result = []
+        for u in combined:
+            if st in ("active", "inactive") and u["status"] != st:
+                continue
+            if rf in ("reader", "editor", "admin") and u["role"] != rf:
+                continue
+            if q:
+                haystack = f"{u['full_name']} {u['email']} {u['role']} {u['status']} {' '.join(u['permissions'])}".lower()
+                if q not in haystack:
+                    continue
+            result.append(u)
+        return result
+
+    def get_user_by_id(self, user_id):
+        local_user = self._local.get_user_by_id(user_id)
+        if local_user is not None:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    lm = conn.execute("SELECT last_login_at FROM overlay_login_meta WHERE user_id = ?", (user_id,)).fetchone()
+                finally:
+                    conn.close()
+            if lm:
+                local_user["last_login_at"] = _latest_iso(local_user.get("last_login_at"), lm["last_login_at"])
+            return local_user
+
+        remote_row = self._get_remote_user_row(user_id)
+        if not remote_row:
+            return None
+        remote_perms = self._get_remote_permissions(user_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                ov = conn.execute("SELECT * FROM overlay_user_overrides WHERE user_id = ?", (user_id,)).fetchone()
+                lm = conn.execute("SELECT last_login_at FROM overlay_login_meta WHERE user_id = ?", (user_id,)).fetchone()
+            finally:
+                conn.close()
+        merged_row, merged_perms = self._apply_overlay(
+            remote_row, remote_perms, ov, lm["last_login_at"] if lm else None
+        )
+        return _public_user_dict(merged_row, merged_perms)
+
+    def create_user(self, full_name, email, password, status, permissions, admin_email, role="reader"):
+        norm_email, email_err = validate_email(email)
+        if email_err:
+            raise ValueError(email_err)
+        if self._get_remote_user_by_email(norm_email):
+            raise FileExistsError("A user with this email / login ID already exists.")
+        with self._lock:
+            conn = self._connect()
+            try:
+                dup_ov = conn.execute(
+                    "SELECT user_id FROM overlay_user_overrides WHERE lower(email) = ?", (norm_email,)
+                ).fetchone()
+                if dup_ov:
+                    raise FileExistsError("A user with this email / login ID already exists.")
+            finally:
+                conn.close()
+        return self._local.create_user(full_name, email, password, status, permissions, admin_email, role=role)
+
+    def update_user(self, user_id, updates, admin_email):
+        if self._is_local_user(user_id):
+            if "email" in updates and updates["email"] is not None:
+                norm_email, email_err = validate_email(updates["email"])
+                if email_err:
+                    raise ValueError(email_err)
+                if self._get_remote_user_by_email(norm_email):
+                    raise FileExistsError("Another user with this email / login ID already exists.")
+            updated = self._local.update_user(user_id, updates, admin_email)
+            if updated["status"] == "inactive":
+                self._revoke_overlay_sessions(user_id)
+            return updated
+
+        remote_row = self._get_remote_user_row(user_id)
+        if not remote_row:
+            raise KeyError("User not found.")
+        remote_perms = self._get_remote_permissions(user_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                ov = conn.execute("SELECT * FROM overlay_user_overrides WHERE user_id = ?", (user_id,)).fetchone()
+            finally:
+                conn.close()
+        old_user, old_perms = self._apply_overlay(remote_row, remote_perms, ov, None)
+        if old_user["email"].lower() in ADMIN_EMAILS or old_user["role"] == "admin":
+            raise PermissionError("Administrator account cannot be modified here.")
+
+        new_full_name = str(updates.get("full_name", old_user["full_name"]) or "").strip()
+        if not new_full_name:
+            raise ValueError("Full name cannot be empty.")
+
+        new_email = old_user["email"]
+        if "email" in updates and updates["email"] is not None:
+            norm_email, email_err = validate_email(updates["email"])
+            if email_err:
+                raise ValueError(email_err)
+            if norm_email in ADMIN_EMAILS:
+                raise FileExistsError("Cannot assign an administrator email to this account.")
+            if norm_email != old_user["email"]:
+                dup_r = self._get_remote_user_by_email(norm_email)
+                if dup_r and dup_r["id"] != user_id:
+                    raise FileExistsError("Another user with this email / login ID already exists.")
+                new_email = norm_email
+
+        new_role = old_user["role"]
+        if "role" in updates and updates["role"] is not None:
+            new_role = validate_assignable_role(updates["role"])
+
+        new_status = old_user["status"]
+        if "status" in updates and updates["status"] is not None:
+            st_val = str(updates["status"]).strip().lower()
+            if st_val not in ("active", "inactive"):
+                raise ValueError("Status must be 'active' or 'inactive'.")
+            new_status = st_val
+
+        if new_role == "editor":
+            target_perms = list(VALID_SECTIONS)
+            should_update_perms = True
+        elif old_user["role"] == "editor" and new_role == "reader":
+            if "permissions" not in updates or not isinstance(updates["permissions"], list):
+                raise ValueError("When switching from Editor to Reader, you must explicitly select permitted sections.")
+            target_perms = sanitize_sections(updates["permissions"])
+            should_update_perms = True
+        elif "permissions" in updates and updates["permissions"] is not None:
+            target_perms = sanitize_sections(updates["permissions"])
+            should_update_perms = True
+        else:
+            target_perms = old_perms
+            should_update_perms = False
+
+        now = utc_now_iso()
+        perms_json = json.dumps(target_perms) if should_update_perms else (ov["permissions_json"] if ov else None)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO overlay_user_overrides
+                        (user_id, full_name, email, password_hash, role, status, must_change_password, permissions_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        full_name = excluded.full_name,
+                        email = excluded.email,
+                        role = excluded.role,
+                        status = excluded.status,
+                        permissions_json = excluded.permissions_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        user_id,
+                        new_full_name,
+                        new_email,
+                        ov["password_hash"] if ov else None,
+                        new_role,
+                        new_status,
+                        ov["must_change_password"] if ov else None,
+                        perms_json,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        if new_status == "inactive":
+            self._revoke_overlay_sessions(user_id)
+
+        if new_role != old_user["role"]:
+            self._log_local_audit(
+                admin_email, user_id, new_email, "ROLE_UPDATED",
+                {"previous_role": old_user["role"], "new_role": new_role, "isolated_preview": True},
+            )
+        if new_status != old_user["status"]:
+            self._log_local_audit(
+                admin_email, user_id, new_email,
+                "USER_DEACTIVATED" if new_status == "inactive" else "USER_ACTIVATED",
+                {"previous_status": old_user["status"], "new_status": new_status, "isolated_preview": True},
+            )
+        if target_perms != old_perms:
+            self._log_local_audit(
+                admin_email, user_id, new_email, "PERMISSIONS_UPDATED",
+                {
+                    "added": [p for p in target_perms if p not in old_perms],
+                    "removed": [p for p in old_perms if p not in target_perms],
+                    "permissions": target_perms,
+                    "isolated_preview": True,
+                },
+            )
+        if new_full_name != old_user["full_name"] or new_email != old_user["email"]:
+            self._log_local_audit(
+                admin_email, user_id, new_email, "USER_UPDATED",
+                {"full_name": new_full_name, "email": new_email, "isolated_preview": True},
+            )
+        return self.get_user_by_id(user_id)
+
+    def set_permissions(self, user_id, permissions, admin_email):
+        return self.update_user(user_id, {"permissions": sanitize_sections(permissions)}, admin_email)
+
+    def set_status(self, user_id, status, admin_email):
+        return self.update_user(user_id, {"status": status}, admin_email)
+
+    def reset_password(self, user_id, new_password, admin_email):
+        if self._is_local_user(user_id):
+            updated = self._local.reset_password(user_id, new_password, admin_email)
+            self._revoke_overlay_sessions(user_id)
+            return updated
+
+        pw_err = validate_password_strength(new_password)
+        if pw_err:
+            raise ValueError(pw_err)
+        remote_row = self._get_remote_user_row(user_id)
+        if not remote_row:
+            raise KeyError("User not found.")
+        if remote_row["email"].lower() in ADMIN_EMAILS or remote_row["role"] == "admin":
+            raise PermissionError("Administrator password cannot be reset via reader management.")
+
+        now = utc_now_iso()
+        pw_hash = hash_password(new_password)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO overlay_user_overrides (user_id, password_hash, must_change_password, updated_at)
+                    VALUES (?, ?, 1, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        password_hash = excluded.password_hash,
+                        must_change_password = 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id, pw_hash, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self._revoke_overlay_sessions(user_id)
+        self._log_local_audit(
+            admin_email, user_id, remote_row["email"], "PASSWORD_RESET",
+            {"must_change_password": True, "sessions_revoked": True, "isolated_preview": True},
+        )
+        return self.get_user_by_id(user_id)
+
+    def revoke_access(self, user_id, admin_email, deactivate=True):
+        if self._is_local_user(user_id):
+            updated = self._local.revoke_access(user_id, admin_email, deactivate=deactivate)
+            self._revoke_overlay_sessions(user_id)
+            return updated
+
+        remote_row = self._get_remote_user_row(user_id)
+        if not remote_row:
+            raise KeyError("User not found.")
+        if remote_row["email"].lower() in ADMIN_EMAILS or remote_row["role"] == "admin":
+            raise PermissionError("Cannot revoke administrator access.")
+
+        old_user = self.get_user_by_id(user_id)
+        old_perms = old_user["permissions"] if old_user else []
+        new_status = "inactive" if deactivate else (old_user["status"] if old_user else remote_row["status"])
+        now = utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO overlay_user_overrides (user_id, role, status, permissions_json, updated_at)
+                    VALUES (?, 'reader', ?, '[]', ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        role = 'reader',
+                        status = excluded.status,
+                        permissions_json = '[]',
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id, new_status, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self._revoke_overlay_sessions(user_id)
+        self._log_local_audit(
+            admin_email, user_id, remote_row["email"], "ACCESS_REVOKED",
+            {"removed_permissions": old_perms, "status": new_status, "sessions_revoked": True, "isolated_preview": True},
+        )
+        return self.get_user_by_id(user_id)
+
+    def delete_user(self, user_id, admin_email):
+        """Allow deleting ONLY isolated local preview test users; never deletes production users."""
+        if not self._is_local_user(user_id):
+            raise PermissionError("Existing production users cannot be deleted in isolated preview mode.")
+        self._revoke_overlay_sessions(user_id)
+        with self._local._lock:
+            conn = self._local._connect()
+            try:
+                conn.execute("DELETE FROM dashboard_users WHERE id = ?", (user_id,))
+                conn.execute("DELETE FROM user_audit_logs WHERE target_user_id = ?", (user_id,))
+                conn.commit()
+            finally:
+                conn.close()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM overlay_sessions WHERE user_id = ?", (user_id,))
+                conn.execute("DELETE FROM overlay_login_meta WHERE user_id = ?", (user_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def authenticate_reader_login(self, email, password):
+        norm_email = normalize_email(email)
+        if not norm_email or not password:
+            return None, "Invalid credentials. Please check your ID and password.", 401
+
+        # 1. Check isolated local test users first
+        with self._local._lock:
+            conn = self._local._connect()
+            try:
+                local_row = conn.execute("SELECT * FROM dashboard_users WHERE email = ?", (norm_email,)).fetchone()
+                local_perms = self._local._get_permissions_locked(conn, local_row["id"]) if local_row else []
+            finally:
+                conn.close()
+
+        if local_row is not None:
+            if not verify_password(local_row["password_hash"], password):
+                return None, "Invalid credentials. Please check your ID and password.", 401
+            if local_row["status"] != "active":
+                self._revoke_overlay_sessions(local_row["id"])
+                return None, "Your account is inactive. Please contact the administrator.", 403
+            raw_token, now_iso, exp_iso = self._create_overlay_session(local_row["id"])
+            with self._local._lock:
+                conn = self._local._connect()
+                try:
+                    conn.execute("UPDATE dashboard_users SET last_login_at = ? WHERE id = ?", (now_iso, local_row["id"]))
+                    conn.commit()
+                finally:
+                    conn.close()
+            row_dict = dict(local_row)
+            row_dict["last_login_at"] = now_iso
+            return {
+                "token": raw_token,
+                "expires_at": exp_iso,
+                "user": _public_user_dict(row_dict, local_perms),
+            }, None, 200
+
+        # 2. Check existing production Supabase user (STRICTLY READ-ONLY)
+        remote_row = self._get_remote_user_by_email(norm_email)
+        ov_row = None
+        if remote_row:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    ov_row = conn.execute(
+                        "SELECT * FROM overlay_user_overrides WHERE user_id = ?", (remote_row["id"],)
+                    ).fetchone()
+                finally:
+                    conn.close()
+        else:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    ov_row = conn.execute(
+                        "SELECT * FROM overlay_user_overrides WHERE lower(email) = ?", (norm_email,)
+                    ).fetchone()
+                finally:
+                    conn.close()
+            if ov_row:
+                remote_row = self._get_remote_user_row(ov_row["user_id"])
+
+        if not remote_row:
+            return None, "Invalid credentials. Please check your ID and password.", 401
+
+        remote_perms = self._get_remote_permissions(remote_row["id"])
+        merged_row, merged_perms = self._apply_overlay(remote_row, remote_perms, ov_row, None)
+
+        if not verify_password(merged_row.get("password_hash"), password):
+            return None, "Invalid credentials. Please check your ID and password.", 401
+        if merged_row["status"] != "active":
+            self._revoke_overlay_sessions(merged_row["id"])
+            return None, "Your account is inactive. Please contact the administrator.", 403
+
+        raw_token, now_iso, exp_iso = self._create_overlay_session(merged_row["id"])
+        merged_row["last_login_at"] = _latest_iso(merged_row.get("last_login_at"), now_iso)
+        return {
+            "token": raw_token,
+            "expires_at": exp_iso,
+            "user": _public_user_dict(merged_row, merged_perms),
+        }, None, 200
+
+    def validate_reader_session(self, raw_token):
+        if not raw_token or not raw_token.startswith("dyno_r_"):
+            return None, "INVALID_TOKEN", 401
+        tok_hash = hash_session_token(raw_token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                sess = conn.execute("SELECT * FROM overlay_sessions WHERE token_hash = ?", (tok_hash,)).fetchone()
+                if not sess or sess["revoked"]:
+                    return None, "SESSION_REVOKED", 401
+                try:
+                    exp_dt = datetime.fromisoformat(sess["expires_at"].replace("Z", "+00:00"))
+                    if exp_dt <= datetime.now(timezone.utc):
+                        conn.execute("UPDATE overlay_sessions SET revoked = 1 WHERE id = ?", (sess["id"],))
+                        conn.commit()
+                        return None, "SESSION_EXPIRED", 401
+                except Exception:
+                    return None, "SESSION_INVALID", 401
+                user_id = sess["user_id"]
+            finally:
+                conn.close()
+
+        user = self.get_user_by_id(user_id)
+        if not user:
+            return None, "USER_NOT_FOUND", 401
+        if user["status"] != "active":
+            self._revoke_overlay_sessions(user_id)
+            return None, "ACCOUNT_DEACTIVATED", 403
+        return user, None, 200
+
+    def change_reader_password(self, raw_token, current_password, new_password):
+        user, err_code, status_code = self.validate_reader_session(raw_token)
+        if not user:
+            return None, err_code, status_code
+        pw_err = validate_password_strength(new_password)
+        if pw_err:
+            return None, pw_err, 400
+        if current_password == new_password:
+            return None, "New password must be different from your current password.", 400
+
+        user_id = user["id"]
+        if self._is_local_user(user_id):
+            with self._local._lock:
+                conn = self._local._connect()
+                try:
+                    row = conn.execute("SELECT * FROM dashboard_users WHERE id = ?", (user_id,)).fetchone()
+                    if not row or not verify_password(row["password_hash"], current_password):
+                        return None, "Current password is incorrect.", 400
+                    conn.execute(
+                        "UPDATE dashboard_users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
+                        (hash_password(new_password), utc_now_iso(), user_id),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        else:
+            remote_row = self._get_remote_user_row(user_id)
+            if not remote_row:
+                return None, "User not found.", 401
+            with self._lock:
+                conn = self._connect()
+                try:
+                    ov = conn.execute("SELECT * FROM overlay_user_overrides WHERE user_id = ?", (user_id,)).fetchone()
+                finally:
+                    conn.close()
+            effective_hash = (ov["password_hash"] if (ov and ov["password_hash"]) else remote_row["password_hash"])
+            if not verify_password(effective_hash, current_password):
+                return None, "Current password is incorrect.", 400
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO overlay_user_overrides (user_id, password_hash, must_change_password, updated_at)
+                        VALUES (?, ?, 0, ?)
+                        ON CONFLICT(user_id) DO UPDATE SET
+                            password_hash = excluded.password_hash,
+                            must_change_password = 0,
+                            updated_at = excluded.updated_at
+                        """,
+                        (user_id, hash_password(new_password), utc_now_iso()),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+        self._revoke_overlay_sessions(user_id)
+        new_token, _, exp_iso = self._create_overlay_session(user_id)
+        return {
+            "token": new_token,
+            "expires_at": exp_iso,
+            "user": self.get_user_by_id(user_id),
+        }, None, 200
+
+    def revoke_session_token(self, raw_token):
+        if not raw_token or not raw_token.startswith("dyno_r_"):
+            return
+        tok_hash = hash_session_token(raw_token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("UPDATE overlay_sessions SET revoked = 1 WHERE token_hash = ?", (tok_hash,))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_audit_logs(self, limit=100):
+        limit = max(1, min(int(limit or 100), 500))
+        remote_logs = self._remote.list_audit_logs(limit=limit)
+        local_logs = self._local.list_audit_logs(limit=limit)
+        by_id = {}
+        for item in remote_logs + local_logs:
+            by_id[item["id"]] = item
+        merged = sorted(by_id.values(), key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return merged[:limit]
+
+
+# =============================================================================
 # STORE FACTORY & UNIFIED REQUEST AUTHENTICATOR
 # =============================================================================
 _auth_store_instance = None
@@ -1482,8 +2215,11 @@ _auth_store_lock = threading.Lock()
 
 def get_auth_store():
     """
-    Selects isolated SQLite store on localhost by default (zero impact on production Supabase),
-    or Supabase PostgreSQL store on Railway / when DYNO_AUTH_STORE=supabase.
+    Selects:
+    - Isolated SQLite store on localhost by default (zero impact on production Supabase)
+    - Supabase read-only directory + isolated SQLite overlay when DYNO_AUTH_STORE=supabase_isolated
+      or when DYNO_AUTH_STORE=supabase (or Railway default) with production writes blocked
+    - Full Supabase PostgreSQL store on production Railway when writes are enabled
     """
     global _auth_store_instance
     if _auth_store_instance is not None:
@@ -1493,8 +2229,13 @@ def get_auth_store():
             return _auth_store_instance
         explicit = os.environ.get("DYNO_AUTH_STORE", "").strip().lower()
         is_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID"))
-        mode = explicit if explicit in ("sqlite", "supabase") else ("supabase" if is_railway else "sqlite")
-        if mode == "supabase":
+        mode = explicit if explicit in ("sqlite", "supabase", "supabase_isolated") else ("supabase" if is_railway else "sqlite")
+        if mode == "supabase_isolated" or (mode == "supabase" and is_prod_write_blocked()):
+            default_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "dyno_auth_isolated_overlay.db")
+            db_path = os.environ.get("DYNO_AUTH_SQLITE_PATH", default_path)
+            print(f"[AuthStore] Using Supabase read-only directory with isolated SQLite overlay: {db_path}")
+            _auth_store_instance = SupabaseReadIsolatedWriteAuthStore(db_path)
+        elif mode == "supabase":
             print("[AuthStore] Using Supabase PostgreSQL persistent auth store.")
             _auth_store_instance = SupabaseAuthStore()
         else:

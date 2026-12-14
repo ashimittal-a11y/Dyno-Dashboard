@@ -326,8 +326,9 @@ def admin_list_users():
         return err_resp
     q = request.args.get("q", "")
     status_filter = request.args.get("status", "")
+    role_filter = request.args.get("role", "")
     try:
-        users = get_auth_store().list_users(search_query=q, status_filter=status_filter)
+        users = get_auth_store().list_users(search_query=q, status_filter=status_filter, role_filter=role_filter)
         return jsonify({"success": True, "users": users, "valid_sections": list(VALID_SECTIONS)}), 200
     except Exception as e:
         return _safe_server_error("admin_list_users", e, code="STORE_ERROR", user_message="Failed to load users.")
