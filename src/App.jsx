@@ -8146,14 +8146,30 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'performance_intelligence' && (
               <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance &amp; Growth Intelligence...</div>}>
-                <GrowthIntelligencePanel salesData={nonDateFilteredSalesData} fy25SalesData={nonDateFilteredFy25Data} />
+                <GrowthIntelligencePanel
+                  salesData={filteredData}
+                  allSalesData={nonDateFilteredSalesData}
+                  returnData={filteredReturnData}
+                  cancellationData={filteredCancellationData}
+                  fy25SalesData={nonDateFilteredFy25Data}
+                  referenceDate={executiveReferenceDate}
+                  selectedPeriodLabel={selectedPeriodLabel}
+                />
               </Suspense>
             )}
 
             {activePage === 'insights' && topInsights && (
               <>
                 <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Growth Intelligence...</div>}>
-                  <GrowthIntelligencePanel salesData={nonDateFilteredSalesData} fy25SalesData={nonDateFilteredFy25Data} />
+                  <GrowthIntelligencePanel
+                  salesData={filteredData}
+                  allSalesData={nonDateFilteredSalesData}
+                  returnData={filteredReturnData}
+                  cancellationData={filteredCancellationData}
+                  fy25SalesData={nonDateFilteredFy25Data}
+                  referenceDate={executiveReferenceDate}
+                  selectedPeriodLabel={selectedPeriodLabel}
+                />
                 </Suspense>
                 <div className="chart-grid">
                 <div className="card">
