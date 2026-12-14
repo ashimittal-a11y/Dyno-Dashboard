@@ -2019,7 +2019,7 @@ Dyno Dashboard Auto-Mail`
   // Automatically hydrate FY25 historical data in the background after primary FY26 data loads
   // so Executive YoY Growth and Historical Comparisons populate without manual clicks.
   useEffect(() => {
-    if (!isAuthenticated || isFY25Loaded || isFY25Loading || downloadProgress.active) return;
+    if (!session || isFY25Loaded || isFY25Loading || downloadProgress.active) return;
     if (!hasSectionAccess('previous_years')) return;
     if (!uploadedFiles || uploadedFiles.length === 0 || data.length === 0) return;
     const unloadedFy25 = uploadedFiles.filter(f => isFY25File(f.name) && (!f.data || f.data.length === 0));
@@ -2031,7 +2031,7 @@ Dyno Dashboard Auto-Mail`
       loadFY25Data().catch(() => {});
     }, 1200);
     return () => clearTimeout(timer);
-  }, [isAuthenticated, isFY25Loaded, isFY25Loading, downloadProgress.active, uploadedFiles, data.length]);
+  }, [session, isFY25Loaded, isFY25Loading, downloadProgress.active, uploadedFiles, data.length]);
 
   const validateConsecutiveMonths = (fromMonth, toMonth) => {
     const months = [
