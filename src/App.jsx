@@ -2016,6 +2016,23 @@ Dyno Dashboard Auto-Mail`
     setIsFY25Loading(false);
   };
 
+  // Automatically hydrate FY25 historical data in the background after primary FY26 data loads
+  // so Executive YoY Growth and Historical Comparisons populate without manual clicks.
+  useEffect(() => {
+    if (!isAuthenticated || isFY25Loaded || isFY25Loading || downloadProgress.active) return;
+    if (!hasSectionAccess('previous_years')) return;
+    if (!uploadedFiles || uploadedFiles.length === 0 || data.length === 0) return;
+    const unloadedFy25 = uploadedFiles.filter(f => isFY25File(f.name) && (!f.data || f.data.length === 0));
+    if (unloadedFy25.length === 0) {
+      setIsFY25Loaded(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      loadFY25Data().catch(() => {});
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, isFY25Loaded, isFY25Loading, downloadProgress.active, uploadedFiles, data.length]);
+
   const validateConsecutiveMonths = (fromMonth, toMonth) => {
     const months = [
       "April", "May", "June", "July", "August", "September", "October", "November", "December",
@@ -4022,6 +4039,147 @@ Dyno Dashboard Auto-Mail`
     });
   }, [data, selectedMonth, selectedDate, selectedDivision, selectedChannels, selectedCategories, selectedGenders, selectedFY, startDate, endDate]);
 
+  // Non-date-filtered sales pool (respects Marketplace, Division, Category, Gender filters ONLY)
+  // so Today, Yesterday, MTD, YTD, and Monthly Target Achievement are NEVER corrupted by single-day filters.
+  const nonDateFilteredSalesData = useMemo(() => {
+    const hasChannelFilter = selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels');
+    const selChannelsSet = hasChannelFilter ? new Set(selectedChannels) : null;
+    const hasCategoryFilter = selectedCategories.length > 0;
+    const selCategoriesSet = hasCategoryFilter ? new Set(selectedCategories) : null;
+    const hasGenderFilter = selectedGenders.length > 0;
+    const selGendersSet = hasGenderFilter ? new Set(selectedGenders) : null;
+
+    return data.filter(row => {
+      const division = row.division || 'Unknown';
+      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
+
+      const channel = row.channel_name || 'OTHER';
+      if (hasChannelFilter && !selChannelsSet.has(channel)) return false;
+
+      const category = row.categories || row.category || 'Unknown';
+      if (hasCategoryFilter && !selCategoriesSet.has(category)) return false;
+
+      if (hasGenderFilter) {
+        const sku = row.item_color || row.itemcolor || row.barcode || '';
+        const gender = getGenderFromItemColor(sku);
+        if (!selGendersSet.has(gender)) return false;
+      }
+
+      return true;
+    });
+  }, [data, selectedDivision, selectedChannels, selectedCategories, selectedGenders]);
+
+  // Non-date-filtered FY25 historical sales pool available on ALL pages for automatic YoY comparison
+  const nonDateFilteredFy25Data = useMemo(() => {
+    const hasChannelFilter = selectedChannels.length > 0 && !selectedChannels.includes('All') && !selectedChannels.includes('All Channels');
+    const selChannelsSet = hasChannelFilter ? new Set(selectedChannels) : null;
+    const hasCategoryFilter = selectedCategories.length > 0;
+    const selCategoriesSet = hasCategoryFilter ? new Set(selectedCategories) : null;
+    const hasGenderFilter = selectedGenders.length > 0;
+    const selGendersSet = hasGenderFilter ? new Set(selectedGenders) : null;
+
+    const fy25Raw = uploadedFiles
+      .filter(file => !isExcludedDailySyncFile(file.name) && !file.name.startsWith('[RETURN]') && !file.name.startsWith('[CANCELLATION]') && !file.name.startsWith('[INVENTORY]') && !file.name.startsWith('[LAUNCH_DATES]') && Array.isArray(file.data) && file.data.length > 0)
+      .flatMap(file => file.data)
+      .filter(row => row.fy === '2025');
+
+    if (fy25Raw.length === 0) return [];
+    return fy25Raw.filter(row => {
+      const division = row.division || 'Unknown';
+      if (selectedDivision !== 'All' && division !== selectedDivision) return false;
+
+      const channel = normalizeChannelName(row.channel_name) || 'OTHER';
+      if (hasChannelFilter && !selChannelsSet.has(channel)) return false;
+
+      const category = row.categories || row.category || 'Unknown';
+      if (hasCategoryFilter && !selCategoriesSet.has(category)) return false;
+
+      if (hasGenderFilter) {
+        const sku = row.item_color || row.itemcolor || row.barcode || '';
+        const gender = getGenderFromItemColor(sku);
+        if (!selGendersSet.has(gender)) return false;
+      }
+
+      return true;
+    });
+  }, [uploadedFiles, selectedDivision, selectedChannels, selectedCategories, selectedGenders]);
+
+  // Resolve exact reporting referenceDate & human-readable selectedPeriodLabel across all filter modes
+  const { executiveReferenceDate, selectedPeriodLabel } = useMemo(() => {
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const SHORT_M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fmtIso = (iso) => {
+      if (!iso) return '';
+      const d = new Date(`${iso}T12:00:00`);
+      return Number.isNaN(d.getTime()) ? iso : `${String(d.getDate()).padStart(2, '0')} ${SHORT_M[d.getMonth()]} ${d.getFullYear()}`;
+    };
+
+    let effStart = startDate;
+    let effEnd = endDate;
+    if (effStart && effEnd && effStart > effEnd) [effStart, effEnd] = [effEnd, effStart];
+
+    // 1. Custom Date Range
+    if (effStart || effEnd) {
+      const refIso = effEnd || effStart;
+      const refDt = new Date(`${refIso}T12:00:00`);
+      const label = effStart && effEnd
+        ? (effStart === effEnd ? fmtIso(effStart) : `${fmtIso(effStart)} – ${fmtIso(effEnd)}`)
+        : effStart ? `From ${fmtIso(effStart)}` : `Up to ${fmtIso(effEnd)}`;
+      return { executiveReferenceDate: Number.isNaN(refDt.getTime()) ? null : refDt, selectedPeriodLabel: label };
+    }
+
+    // 2. Single Specific Date selected (e.g. "14 December" or "13 December")
+    if (selectedDate && selectedDate !== 'All') {
+      const matchedRow = filteredData.find(r => r.parsedDate) || data.find(r => r.formattedDate === selectedDate && r.parsedDate);
+      if (matchedRow && matchedRow.parsedDate) {
+        const d = new Date(matchedRow.parsedDate);
+        if (!Number.isNaN(d.getTime())) {
+          return {
+            executiveReferenceDate: d,
+            selectedPeriodLabel: `${String(d.getDate()).padStart(2, '0')} ${SHORT_M[d.getMonth()]} ${d.getFullYear()}`,
+          };
+        }
+      }
+      const parts = String(selectedDate).trim().split(/\s+/);
+      const dayNum = parseInt(parts[0], 10);
+      const monthIdx = MONTHS.findIndex(m => m.toLowerCase() === (parts[1] || '').toLowerCase());
+      const yrNum = selectedFY && selectedFY !== 'All' ? parseInt(selectedFY, 10) : new Date().getFullYear();
+      if (!Number.isNaN(dayNum) && monthIdx >= 0 && !Number.isNaN(yrNum)) {
+        const d = new Date(yrNum, monthIdx, dayNum, 12, 0, 0);
+        return {
+          executiveReferenceDate: d,
+          selectedPeriodLabel: `${String(d.getDate()).padStart(2, '0')} ${SHORT_M[d.getMonth()]} ${d.getFullYear()}`,
+        };
+      }
+    }
+
+    // 3. One or more Months selected
+    const cleanMonths = (selectedMonth || []).filter(m => m && m !== 'All' && m !== 'All Months');
+    if (cleanMonths.length > 0) {
+      let maxDt = null;
+      filteredData.forEach(r => {
+        if (!r.parsedDate) return;
+        const d = new Date(r.parsedDate);
+        if (!Number.isNaN(d.getTime()) && (!maxDt || d > maxDt)) maxDt = d;
+      });
+      const yrLabel = selectedFY && selectedFY !== 'All' ? selectedFY : (maxDt ? maxDt.getFullYear() : new Date().getFullYear());
+      const label = cleanMonths.length === 1
+        ? `${cleanMonths[0]} ${yrLabel}`
+        : `${cleanMonths.map(m => m.slice(0, 3)).join(', ')} ${yrLabel}`;
+      return { executiveReferenceDate: maxDt, selectedPeriodLabel: label };
+    }
+
+    // 4. Show All / Entire FY
+    let maxAll = null;
+    nonDateFilteredSalesData.forEach(r => {
+      if (!r.parsedDate) return;
+      const d = new Date(r.parsedDate);
+      if (!Number.isNaN(d.getTime()) && (!maxAll || d > maxAll)) maxAll = d;
+    });
+    const fyTag = selectedFY && selectedFY !== 'All' ? `FY ${selectedFY}` : 'All Dates';
+    return { executiveReferenceDate: maxAll, selectedPeriodLabel: `${fyTag} (All Dates)` };
+  }, [startDate, endDate, selectedDate, selectedMonth, selectedFY, filteredData, data, nonDateFilteredSalesData]);
+
   const filteredReturnData = useMemo(() => {
     let effectiveStart = startDate;
     let effectiveEnd = endDate;
@@ -5901,7 +6059,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               salesData={filteredData}
               returnData={filteredReturnData}
               cancellationData={filteredCancellationData}
-              fy25SalesData={prevFilteredData}
+              fy25SalesData={nonDateFilteredFy25Data}
               inventoryMap={latestInventoryData.map}
               liveDatesMap={skuLiveDatesMap}
               goals={GOALS}
@@ -7991,14 +8149,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
 
             {activePage === 'performance_intelligence' && (
               <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Performance &amp; Growth Intelligence...</div>}>
-                <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+                <GrowthIntelligencePanel salesData={nonDateFilteredSalesData} fy25SalesData={nonDateFilteredFy25Data} />
               </Suspense>
             )}
 
             {activePage === 'insights' && topInsights && (
               <>
                 <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Growth Intelligence...</div>}>
-                  <GrowthIntelligencePanel salesData={filteredData} fy25SalesData={prevFilteredData} />
+                  <GrowthIntelligencePanel salesData={nonDateFilteredSalesData} fy25SalesData={nonDateFilteredFy25Data} />
                 </Suspense>
                 <div className="chart-grid">
                 <div className="card">
@@ -8379,11 +8537,16 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Executive Intelligence...</div>}>
                   <ExecutiveDashboardPanel
                     salesData={filteredData}
+                    allSalesData={nonDateFilteredSalesData}
                     returnData={filteredReturnData}
                     cancellationData={filteredCancellationData}
-                    fy25SalesData={prevFilteredData}
+                    fy25SalesData={nonDateFilteredFy25Data}
                     goals={GOALS}
+                    referenceDate={executiveReferenceDate}
+                    selectedPeriodLabel={selectedPeriodLabel}
                     lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+                    isFy25Loading={isFY25Loading}
+                    canAccessFy25={hasSectionAccess('previous_years')}
                   />
                 </Suspense>
                 {/* Top Metrics */}
@@ -9197,8 +9360,8 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               <>
                 <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Sales &amp; Historical Intelligence...</div>}>
                   <SalesHistoricalPanel
-                    salesData={filteredData}
-                    fy25SalesData={prevFilteredData}
+                    salesData={nonDateFilteredSalesData}
+                    fy25SalesData={nonDateFilteredFy25Data}
                   />
                 </Suspense>
                 <div className="chart-grid">
@@ -9711,7 +9874,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
               <div className="dashboard-content">
                 <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Business Planning...</div>}>
                   <BusinessPlanningPanel
-                    salesData={data}
+                    salesData={nonDateFilteredSalesData}
                     goals={GOALS}
                     selectedMonth={selectedMonth}
                   />

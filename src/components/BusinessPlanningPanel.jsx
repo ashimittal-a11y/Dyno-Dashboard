@@ -10,7 +10,7 @@ export const BusinessPlanningPanel = ({ salesData = [], goals = {}, selectedMont
     if (Array.isArray(selectedMonth) && selectedMonth.length > 0 && selectedMonth[0] !== 'All' && selectedMonth[0] !== 'All Months') {
       return selectedMonth[0];
     }
-    return 'April';
+    return new Date().toLocaleString('en-US', { month: 'long' });
   }, [selectedMonth]);
 
   const plan = useMemo(

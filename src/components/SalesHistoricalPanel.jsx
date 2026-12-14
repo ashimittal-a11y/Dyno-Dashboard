@@ -52,7 +52,7 @@ export const SalesHistoricalPanel = ({ salesData = [], fy25SalesData = [], fy25R
           <div className="dyno2-kpi-value">
             {intel.yoy.available && intel.yoy.yoyGrowthPct !== null
               ? `${intel.yoy.yoyGrowthPct >= 0 ? '+' : ''}${intel.yoy.yoyGrowthPct}%`
-              : 'Load FY25 Data'}
+              : 'Syncing FY25…'}
           </div>
           <div className="dyno2-kpi-sub">
             {intel.yoy.available ? `FY25 Equiv: ${fmtINR(intel.yoy.fy25EquivalentRevenue)}` : 'Matched strictly on equivalent months'}
