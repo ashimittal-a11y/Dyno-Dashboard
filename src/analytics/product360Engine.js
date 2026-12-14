@@ -80,10 +80,20 @@ export const buildProduct360Profile = (
   const returnRatePct = grossUnits > 0 ? Number(((totalReturns / grossUnits) * 100).toFixed(1)) : 0;
   const asp = grossUnits > 0 ? Math.round(grossRevenue / grossUnits) : 0;
   const avgMrp = mrpCount > 0 ? Math.round(mrpSum / mrpCount) : null;
-  const inventory = Number(inventoryMap[sku] ?? 0) || 0;
+  const safeInv = inventoryMap && typeof inventoryMap === 'object' ? inventoryMap : {};
+  const safeLive = liveDatesMap && typeof liveDatesMap === 'object' ? liveDatesMap : {};
+  const inventory = Number(safeInv[sku] ?? 0) || 0;
   const drr = Number((grossUnits / Math.max(1, drrWindowDays)).toFixed(2));
   const daysOfCover = drr > 0 ? Math.round(inventory / drr) : null;
-  const liveDate = liveDatesMap[sku] || null;
+  const rawLiveDate = safeLive[sku] || null;
+  let liveDate = null;
+  if (rawLiveDate instanceof Date) {
+    liveDate = Number.isNaN(rawLiveDate.getTime()) ? null : rawLiveDate.toISOString().slice(0, 10);
+  } else if (rawLiveDate) {
+    const s = String(rawLiveDate).trim();
+    const d = new Date(s);
+    liveDate = Number.isNaN(d.getTime()) ? s : d.toISOString().slice(0, 10);
+  }
 
   let lifecycle = 'Core';
   if (liveDate) {

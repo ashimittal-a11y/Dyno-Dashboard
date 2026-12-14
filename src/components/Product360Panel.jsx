@@ -66,7 +66,7 @@ export const Product360Panel = ({
             <span className="dyno2-pill"><Layers size={12} /> {profile.sku}</span>
             <span className="dyno2-pill teal">{profile.lifecycle}</span>
             <span className="dyno2-pill">{profile.division} · {profile.category}</span>
-            <span className="dyno2-pill">Live Date: {profile.liveDate || 'Not Recorded'}</span>
+            <span className="dyno2-pill">Live Date: {profile.liveDate ? (profile.liveDate instanceof Date ? profile.liveDate.toISOString().slice(0, 10) : String(profile.liveDate)) : 'Not Recorded'}</span>
           </div>
 
           <div className="dyno2-kpi-grid">

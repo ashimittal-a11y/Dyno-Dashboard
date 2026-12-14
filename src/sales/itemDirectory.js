@@ -10,7 +10,7 @@ let itemDirectory = { by_sku: {}, by_color: {} };
 export async function ensureItemDirectoryLoaded() {
   if (isLoaded) return itemDirectory;
   if (!loadPromise) {
-    loadPromise = import('../data/item_directory.json', { with: { type: 'json' } })
+    loadPromise = import('../data/item_directory.json')
       .then((mod) => {
         itemDirectory = mod.default || mod || { by_sku: {}, by_color: {} };
         isLoaded = true;

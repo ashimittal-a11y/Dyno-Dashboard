@@ -7,6 +7,7 @@ import {
 } from 'recharts';
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock } from 'lucide-react';
 import { supabase } from './supabaseClient';
+import { SectionErrorBoundary } from './components/SectionErrorBoundary.jsx';
 import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
 import { analyzeUploadDuplicates, computeFileChecksum, recordUploadedFileChecksum } from './sync/uploadDuplicateDetector.js';
 import { ensureItemDirectoryLoaded, updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
@@ -5789,6 +5790,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           </div>
         </header>
 
+        <SectionErrorBoundary key={activePage} sectionName={activePage}>
         {isReaderWithoutSections ? (
           <div className="dashboard-content">
             <div className="card" style={{
@@ -7206,9 +7208,9 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
           <div className="dashboard-content">
             <Suspense fallback={<div className="card" style={{ padding: '1.5rem', color: '#c4b5fd' }}>Loading Merchandising Intelligence...</div>}>
               <MerchandisingIntelligencePanel
-                salesData={data}
-                inventoryMap={latestInventoryData.map}
-                liveDatesMap={skuLiveDatesMap}
+                salesData={data || []}
+                inventoryMap={latestInventoryData?.map || {}}
+                liveDatesMap={skuLiveDatesMap || {}}
                 drrRange={selectedDrrRange}
               />
             </Suspense>
@@ -9819,6 +9821,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
             )}
           </div>
         )}
+        </SectionErrorBoundary>
         
         {/* Special Premium Footer Section */}
         <footer style={{

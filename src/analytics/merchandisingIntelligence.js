@@ -8,6 +8,18 @@
  *   size-level inventory. NEVER auto-raises purchase orders.
  */
 
+const formatSafeLiveDate = (raw) => {
+  if (!raw) return null;
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : raw.toISOString().slice(0, 10);
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? str : parsed.toISOString().slice(0, 10);
+};
+
 export const computeMerchandisingIntelligence = ({
   salesData = [],
   inventoryMap = {},
@@ -15,6 +27,8 @@ export const computeMerchandisingIntelligence = ({
   drrWindowDays = 30,
   referenceDate = null,
 } = {}) => {
+  const safeInventoryMap = inventoryMap && typeof inventoryMap === 'object' ? inventoryMap : {};
+  const safeLiveDatesMap = liveDatesMap && typeof liveDatesMap === 'object' ? liveDatesMap : {};
   const refDate = referenceDate ? new Date(referenceDate) : new Date();
   const windowDays = Math.max(1, Number(drrWindowDays) || 30);
   const windowStartMs = refDate.getTime() - windowDays * 86400000;
@@ -31,15 +45,15 @@ export const computeMerchandisingIntelligence = ({
         windowUnits: 0,
         totalUnits: 0,
         totalRevenue: 0,
-        inventory: Number(inventoryMap[key] ?? inventoryMap[sku] ?? 0) || 0,
-        liveDate: liveDatesMap[key] || liveDatesMap[sku] || null,
+        inventory: Number(safeInventoryMap[key] ?? safeInventoryMap[sku] ?? 0) || 0,
+        liveDate: formatSafeLiveDate(safeLiveDatesMap[key] ?? safeLiveDatesMap[sku] ?? null),
       };
     }
     return skuStats[key];
   };
 
   // Seed all inventory SKUs (catches inventory-only & dead stock products!)
-  Object.entries(inventoryMap || {}).forEach(([sku, qty]) => {
+  Object.entries(safeInventoryMap).forEach(([sku, qty]) => {
     const rec = ensureSku(sku);
     if (rec) rec.inventory = Number(qty) || 0;
   });

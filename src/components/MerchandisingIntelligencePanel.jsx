@@ -144,11 +144,11 @@ export const MerchandisingIntelligencePanel = ({
                 <tr key={row.sku}>
                   <td><strong>{row.sku}</strong></td>
                   <td>{row.category}</td>
-                  <td>{row.inventory.toLocaleString('en-IN')}</td>
+                  <td>{Number(row.inventory || 0).toLocaleString('en-IN')}</td>
                   <td>{row.drr}</td>
-                  <td>{row.daysOfCover !== null ? `${row.daysOfCover}d` : '—'}</td>
-                  <td>{row.estStockoutDate || '—'}</td>
-                  <td>{row.liveDate || <span className="dyno2-warn">Missing</span>}</td>
+                  <td>{row.daysOfCover !== null && row.daysOfCover !== undefined ? `${row.daysOfCover}d` : '—'}</td>
+                  <td>{row.estStockoutDate ? String(row.estStockoutDate) : '—'}</td>
+                  <td>{row.liveDate ? (row.liveDate instanceof Date ? row.liveDate.toISOString().slice(0, 10) : String(row.liveDate)) : <span className="dyno2-warn">Missing</span>}</td>
                   <td style={{ fontSize: '0.75rem', color: '#cbd5e1' }}>{row.advisoryExplanation}</td>
                 </tr>
               ))
