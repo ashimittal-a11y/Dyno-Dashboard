@@ -31,6 +31,7 @@ const DynoPredictSection = lazy(() => import('./components/DynoPredictSection.js
 const DynoAiSection = lazy(() => import('./components/DynoAiSection.jsx').then(m => ({ default: m.DynoAiSection })));
 const GrowthIntelligencePanel = lazy(() => import('./components/GrowthIntelligencePanel.jsx').then(m => ({ default: m.GrowthIntelligencePanel })));
 const PerformanceIntelligenceSection = lazy(() => import('./components/PerformanceIntelligenceSection.jsx').then(m => ({ default: m.PerformanceIntelligenceSection })));
+const D2CGrowthSection = lazy(() => import('./components/D2CGrowthSection.jsx').then(m => ({ default: m.D2CGrowthSection })));
 import { exportDyno2IntelligentReport } from './sales/intelligentReportsExport.js';
 import {
   ADMIN_EMAIL,
@@ -5891,6 +5892,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                   {activePage === 'trends' && 'Performance Trends'}
                   {activePage === 'insights' && 'Marketplace Analytics & Top Performers'}
                   {activePage === 'performance_intelligence' && 'Performance & Growth Intelligence'}
+                {activePage === 'd2c_growth' && 'D2C Growth Intelligence'}
                   {activePage === 'product_level' && 'Product Level Analysis'}
                   {activePage === 'intelli_report' && 'Get Report'}
                   {activePage === 'goals' && 'Target & Goal Tracking'}
@@ -6050,6 +6052,20 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 </button>
               )}
             </div>
+          </div>
+        ) : activePage === 'd2c_growth' && hasSectionAccess('d2c_growth') ? (
+          <div className="dashboard-content">
+            <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading D2C Growth Intelligence...</div>}>
+              <D2CGrowthSection
+                allSalesData={nonDateFilteredSalesData}
+                returnData={returnData}
+                cancellationData={cancellationData}
+                fy25SalesData={nonDateFilteredFy25Data}
+                inventoryMap={latestInventoryData?.map || {}}
+                canOperate={canOperate}
+                lastSyncTime={lastSyncTime ? new Date(lastSyncTime).toLocaleString() : null}
+              />
+            </Suspense>
           </div>
         ) : activePage === 'dyno_pulse' && hasSectionAccess('dyno_pulse') ? (
           <Suspense fallback={<div className="card" style={{ padding: '2rem', color: '#c4b5fd' }}>Loading Dyno Pulse...</div>}>

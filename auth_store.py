@@ -113,6 +113,7 @@ VALID_SECTION_SET = frozenset(VALID_SECTIONS)
 # granting an intelligence module NEVER expands underlying operational data categories)
 OPTIONAL_INTELLIGENCE_SECTIONS = (
     "performance_intelligence",
+    "d2c_growth",
     "dyno_pulse",
     "dyno_radar",
     "dyno_actions",
@@ -135,6 +136,7 @@ SECTION_DATA_CATEGORIES = {
     "trends": frozenset({"sales_current", "returns"}),
     "insights": frozenset({"sales_current"}),
     "performance_intelligence": frozenset({"sales_current"}),
+    "d2c_growth": frozenset({"sales_current", "returns", "cancellations", "inventory"}),
     "inventory": frozenset({"sales_current", "inventory", "launch_dates"}),
     "product_level": frozenset({"sales_current", "returns", "inventory"}),
     "goals": frozenset({"sales_current"}),

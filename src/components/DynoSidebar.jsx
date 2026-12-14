@@ -20,6 +20,7 @@ import {
   Radar,
   CheckCircle2,
   TrendingUp,
+  Rocket,
 } from 'lucide-react';
 import './DynoSidebar.css';
 
@@ -71,6 +72,7 @@ export const DynoSidebar = ({
       title: 'GROWTH INTELLIGENCE',
       items: [
         { page: 'performance_intelligence', label: 'Performance Intelligence', icon: Star, visible: hasSectionAccess('performance_intelligence') },
+        { page: 'd2c_growth', label: 'D2C Growth Intelligence', icon: Rocket, visible: hasSectionAccess('d2c_growth') },
         { page: 'previous_years', label: 'Historical Intelligence', icon: Database, visible: hasSectionAccess('previous_years') },
       ],
     },

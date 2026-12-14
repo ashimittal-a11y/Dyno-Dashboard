@@ -73,6 +73,7 @@ export const DYNO_PERMISSION_GROUPS = [
     title: 'Growth Intelligence',
     sections: [
       { key: 'performance_intelligence', label: 'Performance Intelligence', description: 'Cross-channel growth drivers, velocity leaders & category mix', readerEligible: true, editorEligible: true, isNewV2: true },
+      { key: 'd2c_growth', label: 'D2C Growth Intelligence', description: 'Dedicated D2C growth OS, simulator, profitability, AI advisor & alerts', readerEligible: true, editorEligible: true, isNewV2: true },
       { key: 'previous_years', label: 'Historical Intelligence', description: 'FY25 historical sales archive & Year-over-Year comparison analytics', readerEligible: true, editorEligible: true },
     ],
   },
@@ -108,6 +109,7 @@ export const PERMISSION_LABEL_MAP = Object.fromEntries(ALL_PERMISSION_SECTIONS.m
 export const ALL_SECTION_SLUGS = {
   ...Object.fromEntries(DASHBOARD_SECTIONS.map((s) => [s.key, s.slug])),
   performance_intelligence: '/performance-intelligence',
+  d2c_growth: '/d2c-growth-intelligence',
   ...Object.fromEntries(SMART_INTELLIGENCE_SECTIONS.map((s) => [s.key, s.slug])),
   ...Object.fromEntries(ADMIN_ONLY_SECTIONS.map((s) => [s.key, s.slug])),
 };
