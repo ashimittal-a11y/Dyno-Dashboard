@@ -63,9 +63,8 @@ ADMIN_PASSWORD = os.environ.get("SUPABASE_ADMIN_PASSWORD", "").strip()
 UNIWARE_URL = os.environ.get("UNIWARE_URL", "https://purpleunited.unicommerce.com").strip().rstrip("/")
 UNIWARE_USER = os.environ.get("UNIWARE_USERNAME", "").strip()
 UNIWARE_PASS = os.environ.get("UNIWARE_PASSWORD", "").strip()
-# Scope live sync strictly to Purple United Sales Limited warehouse facility (code "9"),
-# excluding omnichannel retail store facilities (50, 60, 61, 95, 125, 132, etc.).
-UNIWARE_FACILITY_CODE = os.environ.get("UNIWARE_FACILITY_CODE", "9").strip()
+# Optional facility filter (empty = all facilities under PURPLE UNITED SALES LIMITED, matching Uniware Overview).
+UNIWARE_FACILITY_CODE = os.environ.get("UNIWARE_FACILITY_CODE", "").strip()
 
 # Global thread-safe token cache
 _token_lock = threading.Lock()
@@ -194,8 +193,23 @@ def _parse_order_created_utc(order_dto):
         pass
     return None
 
+def _parse_order_display_utc(order_dto):
+    """Parse Uniware displayOrderDateTime (actual order placement time) with fallback to created."""
+    raw = (order_dto.get("displayOrderDateTime") if isinstance(order_dto, dict) else None)
+    if raw is None and isinstance(order_dto, dict):
+        raw = order_dto.get("created")
+    try:
+        if isinstance(raw, (int, float)):
+            return datetime.fromtimestamp(raw / 1000.0, tz=timezone.utc)
+        if isinstance(raw, str):
+            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except Exception:
+        pass
+    return _parse_order_created_utc(order_dto)
+
 def _is_order_created_on_ist_date(order_dto, ist_date_str):
-    dt = _parse_order_created_utc(order_dto)
+    """Check whether order's displayOrderDateTime falls on ist_date_str (matches Uniware Overview)."""
+    dt = _parse_order_display_utc(order_dto)
     if dt is None:
         return False
     ist_dt = dt + timedelta(hours=5, minutes=30)
@@ -498,7 +512,7 @@ def lookup_item_details(item_sku, item_color_str):
     # 3. Fallback: Intelligent Prefix Deduction
     return deduce_category_and_division(item_color_str or item_sku)
 
-def transform_all_orders(orders):
+def transform_all_orders(orders, target_ist_date=None):
     month_names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
     # 1. Compute Myntra Average Discount
@@ -520,29 +534,27 @@ def transform_all_orders(orders):
     for o in orders:
         ch = normalize_channel_name(o.get("channel"))
         
-        # Parse created date into IST
-        created_raw = o.get("created")
-        try:
-            if isinstance(created_raw, (int, float)):
-                dt = datetime.fromtimestamp(created_raw / 1000.0, tz=timezone.utc)
-            elif isinstance(created_raw, str):
-                dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-            else:
-                dt = datetime.now(timezone.utc)
-        except Exception:
-            dt = datetime.now(timezone.utc)
-
+        # Parse displayOrderDateTime (actual marketplace order timestamp) into IST
+        dt = _parse_order_display_utc(o) or datetime.now(timezone.utc)
         ist_dt = dt + timedelta(hours=5, minutes=30)
+        if target_ist_date and ist_dt.strftime("%Y-%m-%d") != target_ist_date:
+            continue
+
         formatted_date = f"{ist_dt.day:02d} {month_names[ist_dt.month - 1]}"
         month_name = month_names[ist_dt.month - 1]
         fy = str(ist_dt.year if ist_dt.month >= 4 else ist_dt.year - 1)
 
         order_status = str(o.get("status") or "UNKNOWN").upper()
+        if order_status == "CANCELLED":
+            continue
         target_facility = os.environ.get("UNIWARE_FACILITY_CODE", UNIWARE_FACILITY_CODE).strip()
         for it in o.get("saleOrderItems", []):
+            item_status = str(it.get("statusCode") or "UNKNOWN").upper()
+            if item_status == "CANCELLED":
+                continue
+
             item_facility = str(it.get("facilityCode") or o.get("facilityCode") or "").strip()
             if target_facility and item_facility != target_facility:
-                # Exclude omnichannel / retail store facilities & unassigned items
                 continue
 
             raw_sp = float(it.get("sellingPrice") or 0)
@@ -550,11 +562,11 @@ def transform_all_orders(orders):
             raw_disc = float(it.get("discount") or 0)
             raw_mrp = float(it.get("maxRetailPrice") or it.get("mrp") or raw_sp)
 
-            # Match Uniware Overview "Today's Revenue" (totalPrice when > 0, else sellingPrice)
-            if raw_tp > 0:
-                final_sp = round(raw_tp, 2)
-            elif raw_sp > 0:
+            # Exact Uniware Overview formula: sellingPrice (non-cancelled, displayOrderDateTime = today IST)
+            if raw_sp > 0:
                 final_sp = round(raw_sp, 2)
+            elif raw_tp > 0:
+                final_sp = round(raw_tp, 2)
             elif ch in ["AJIO", "AMAZON_COCOBLU", "FLIPKART"] and raw_mrp > 0:
                 final_sp = round(raw_mrp - (raw_mrp * avg_myntra_disc), 2)
             else:
@@ -859,7 +871,7 @@ def _execute_sync_unlocked(force_full=False):
                 raise RuntimeError(f"Incomplete bootstrap fetch: {len(failed_codes)}/{len(order_codes)} order(s) failed to load.")
             store.upsert_today_orders(ist_date_str, orders)
 
-        rows = transform_all_orders(orders)
+        rows = transform_all_orders(orders, target_ist_date=ist_date_str)
         rows, dedup_stats = deduplicate_order_lines(rows)
         if dedup_stats["duplicates_removed"] > 0:
             print(f"[Python Sync] Removed {dedup_stats['duplicates_removed']} duplicate order line(s) by orderItemCode.")
@@ -989,7 +1001,7 @@ def reconcile_today_with_uniware():
     # 2. Read live Uniware orders for today IST
     uw_codes = search_all_uniware_orders(ist_start, to_date, date_type="CREATED")
     uw_orders, failed_codes = fetch_orders_concurrently(uw_codes, max_workers=8, return_failed=True)
-    uw_rows = transform_all_orders(uw_orders)
+    uw_rows = transform_all_orders(uw_orders, target_ist_date=get_today_ist_date_str())
 
     def _agg(rows):
         orders_set = set()
