@@ -63,6 +63,9 @@ ADMIN_PASSWORD = os.environ.get("SUPABASE_ADMIN_PASSWORD", "").strip()
 UNIWARE_URL = os.environ.get("UNIWARE_URL", "https://purpleunited.unicommerce.com").strip().rstrip("/")
 UNIWARE_USER = os.environ.get("UNIWARE_USERNAME", "").strip()
 UNIWARE_PASS = os.environ.get("UNIWARE_PASSWORD", "").strip()
+# Scope live sync strictly to Purple United Sales Limited warehouse facility (code "9"),
+# excluding omnichannel retail store facilities (50, 60, 61, 95, 125, 132, etc.).
+UNIWARE_FACILITY_CODE = os.environ.get("UNIWARE_FACILITY_CODE", "9").strip()
 
 # Global thread-safe token cache
 _token_lock = threading.Lock()
@@ -535,19 +538,23 @@ def transform_all_orders(orders):
         fy = str(ist_dt.year if ist_dt.month >= 4 else ist_dt.year - 1)
 
         order_status = str(o.get("status") or "UNKNOWN").upper()
+        target_facility = os.environ.get("UNIWARE_FACILITY_CODE", UNIWARE_FACILITY_CODE).strip()
         for it in o.get("saleOrderItems", []):
+            item_facility = str(it.get("facilityCode") or o.get("facilityCode") or "").strip()
+            if target_facility and item_facility != target_facility:
+                # Exclude omnichannel / retail store facilities & unassigned items
+                continue
+
             raw_sp = float(it.get("sellingPrice") or 0)
             raw_tp = float(it.get("totalPrice") or 0)
             raw_disc = float(it.get("discount") or 0)
             raw_mrp = float(it.get("maxRetailPrice") or it.get("mrp") or raw_sp)
 
-            # Use actual Uniware sellingPrice whenever present (> 0) so live sales reconcile
-            # 1:1 with Uniware & manual Excel exports (fixes synthetic Myntra-discount inflation).
-            # Only fall back to totalPrice or avg_myntra_disc when Uniware sends sellingPrice <= 0.
-            if raw_sp > 0:
-                final_sp = round(raw_sp, 2)
-            elif raw_tp > 0:
+            # Match Uniware Overview "Today's Revenue" (totalPrice when > 0, else sellingPrice)
+            if raw_tp > 0:
                 final_sp = round(raw_tp, 2)
+            elif raw_sp > 0:
+                final_sp = round(raw_sp, 2)
             elif ch in ["AJIO", "AMAZON_COCOBLU", "FLIPKART"] and raw_mrp > 0:
                 final_sp = round(raw_mrp - (raw_mrp * avg_myntra_disc), 2)
             else:
@@ -585,6 +592,7 @@ def transform_all_orders(orders):
                 "orderStatus": order_status,
                 "itemStatus": item_status,
                 "orderCode": o.get("code"),
+                "facilityCode": item_facility,
                 "orderItemCode": str(it.get("code") or "")
             })
 
