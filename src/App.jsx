@@ -8,7 +8,8 @@ import {
 import { UploadCloud, TrendingUp, TrendingDown, ShoppingBag, DollarSign, Layers, BarChart2, Home, Star, Activity, FileText, Trash2, LogOut, ChevronDown, Eye, EyeOff, Target, Menu, Search, X, PieChart as PieChartIcon, Database, Globe, Cpu, RefreshCw, Package, Calendar, FileSpreadsheet, Users, ShieldAlert, Lock, ArrowDown } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { SectionErrorBoundary } from './components/SectionErrorBoundary.jsx';
-import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName } from './sync/supabaseSync.js';
+import { isExcludedDailySyncFile, isExcludedConfigArchiveFile, isExcludeConfigArchivesEnabled, getLastSyncTime, getCooldownRemainingSeconds, purgeRealtimeSyncForManualFile, purgeObsoleteRealtimeSync, syncRealtimeSalesToSupabase, getTodayRealtimeFileName, fetchLiveSyncStatus } from './sync/supabaseSync.js';
+import { SyncStatusBadge } from './components/SyncStatusBadge.jsx';
 import { analyzeUploadDuplicates, computeFileChecksum, recordUploadedFileChecksum } from './sync/uploadDuplicateDetector.js';
 import { ensureItemDirectoryLoaded, updateItemDirectoryEntry, lookupItem, deduceCategoryAndDivisionFromCode, normalizeCategory } from './sales/itemDirectory.js';
 import { exportCompleteSalesReport, formatDateToYYYYMMDD } from './sales/excelExport.js';
@@ -1011,7 +1012,7 @@ Dyno Dashboard Auto-Mail`
       const saved = getLastSyncTime();
       if (!saved) return 0;
       const elapsed = Date.now() - saved.getTime();
-      const COOLDOWN_MS = 5 * 60 * 1000;
+      const COOLDOWN_MS = 60 * 1000;
       if (elapsed >= COOLDOWN_MS) return 0;
       return Math.ceil((COOLDOWN_MS - elapsed) / 1000);
     };
@@ -1028,32 +1029,86 @@ Dyno Dashboard Auto-Mail`
     return () => clearInterval(timer);
   }, []);
 
-  // On Refresh: Admin and Editor sync today's real-time orders via authenticated backend API only; Readers are blocked
+  const [liveSyncStatus, setLiveSyncStatus] = useState(null);
+  const [syncError, setSyncError] = useState(null);
+  const [frontendRefreshTime, setFrontendRefreshTime] = useState(null);
+  const fetchInFlightRef = useRef(null);
+  const uploadedFilesRef = useRef([]);
+  useEffect(() => {
+    uploadedFilesRef.current = uploadedFiles;
+  }, [uploadedFiles]);
+
+  const refreshLiveSyncStatus = async (explicitToken = null) => {
+    try {
+      const token = explicitToken || (await getFreshBearerToken(session));
+      if (!token) return;
+      const st = await fetchLiveSyncStatus(token);
+      if (st && st.success) {
+        setLiveSyncStatus(st);
+        if (st.last_success_at) {
+          setLastSyncTime(new Date(st.last_success_at));
+        }
+        if (!st.latest_failed) {
+          setSyncError(null);
+        }
+      }
+    } catch {
+      // Non-blocking status poll
+    }
+  };
+
+  useEffect(() => {
+    if (!session && !getSavedReaderSession()?.token) return;
+    refreshLiveSyncStatus();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshLiveSyncStatus();
+      }
+    }, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [session, userRole]);
+
+  // Optimized Manual Refresh: runs incremental Uniware sync (1-3s), fetches ONLY delta files,
+  // preserves all selected filters & existing data on failure, and surfaces sync errors clearly.
   const handleTriggerSync = async () => {
     if (!canOperate) return;
     if (isSyncing) return;
     setIsSyncing(true);
+    setSyncError(null);
     try {
       const token = await getFreshBearerToken(session);
+      let syncSucceeded = false;
       try {
-        await syncRealtimeSalesToSupabase({ force: true, token });
+        const res = await syncRealtimeSalesToSupabase({ force: true, token });
+        if (res && res.success === false) {
+          setSyncError(res.error || 'Live Uniware synchronization failed.');
+        } else {
+          syncSucceeded = true;
+        }
       } catch (beErr) {
         console.warn('Backend sync notice:', beErr.message);
+        setSyncError(beErr.message || 'Live Uniware synchronization failed.');
       }
 
+      // Fetch ONLY changed files (delta) without wiping in-memory data or resetting filters
       if (typeof fetchData === 'function') {
         await fetchData();
       }
 
       const finalNow = new Date();
-      setLastSyncTime(finalNow);
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('dyno_last_sync_time', finalNow.toISOString());
+      setFrontendRefreshTime(finalNow);
+      if (syncSucceeded) {
+        setLastSyncTime(finalNow);
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('dyno_last_sync_time', finalNow.toISOString());
+        }
+        setCooldownSeconds(60);
+        setHasPendingUpdate(false);
       }
-      setCooldownSeconds(300);
-      setHasPendingUpdate(false);
+      await refreshLiveSyncStatus(token);
     } catch (err) {
       console.error('Refresh error:', err);
+      setSyncError(err?.message || 'Refresh failed.');
     } finally {
       setIsSyncing(false);
     }
@@ -1537,6 +1592,31 @@ Dyno Dashboard Auto-Mail`
   };
 
   const fetchData = async (options = {}) => {
+    // Request deduplication: coalesce overlapping fetchData() calls instead of duplicating queries
+    if (fetchInFlightRef.current && !options?.forceNew) {
+      return fetchInFlightRef.current;
+    }
+    const runPromise = _fetchDataInternal(options).finally(() => {
+      fetchInFlightRef.current = null;
+    });
+    fetchInFlightRef.current = runPromise;
+    return runPromise;
+  };
+
+  const _mergePreservingLoadedData = (formatted) => {
+    const prevMap = new Map((uploadedFilesRef.current || []).map(p => [p.id, p]));
+    return formatted.map(f => {
+      const existing = prevMap.get(f.id);
+      const existingIso = existing?.uploadDate instanceof Date ? existing.uploadDate.toISOString() : '';
+      const nextIso = f.uploadDate instanceof Date ? f.uploadDate.toISOString() : '';
+      if (existing && Array.isArray(existing.data) && existing.data.length > 0 && existingIso === nextIso) {
+        return { ...f, data: existing.data };
+      }
+      return f;
+    });
+  };
+
+  const _fetchDataInternal = async (options = {}) => {
     const readerToken = options?.readerToken || getSavedReaderSession()?.token;
 
     // BACKEND-AUTHENTICATED PATH (Editor or Reader): Strictly server-validated & permission-scoped data loading
@@ -1564,16 +1644,18 @@ Dyno Dashboard Auto-Mail`
         const metaRes = await fetchReaderFilesMetadata({ token: readerToken });
         const eligibleSourceFiles = (metaRes.files || []).filter(f => !isExcludedDailySyncFile(f.name));
 
-        const formatted = eligibleSourceFiles.map(f => ({
+        const formattedRaw = eligibleSourceFiles.map(f => ({
           id: f.id,
           name: f.name,
           uploadDate: new Date(f.upload_date),
           recordCount: f.record_count,
           data: []
         }));
+        const formatted = _mergePreservingLoadedData(formattedRaw);
         setUploadedFiles(formatted);
+        setFrontendRefreshTime(new Date());
 
-        // Prune IndexedDB so any revoked section files are immediately removed from local cache
+        // Prune IndexedDB ONCE with the complete authorized file ID list (prevents cache thrashing)
         pruneOldCache(formatted.map(f => f.id)).catch(() => {});
 
         const todayFileName = getTodayRealtimeFileName();
@@ -1633,14 +1715,17 @@ Dyno Dashboard Auto-Mail`
       // Source-level filter: completely exclude [DAILY_SYNC] files before synchronization or state insertion
       const eligibleSourceFiles = data.filter(f => !isExcludedDailySyncFile(f.name));
 
-      const formatted = eligibleSourceFiles.map(f => ({
+      const formattedRaw = eligibleSourceFiles.map(f => ({
         id: f.id,
         name: f.name,
         uploadDate: new Date(f.upload_date),
         recordCount: f.record_count,
-        data: [] // Initially empty
+        data: [] // Initially empty only for files not already loaded in memory
       }));
+      const formatted = _mergePreservingLoadedData(formattedRaw);
       setUploadedFiles(formatted);
+      setFrontendRefreshTime(new Date());
+      pruneOldCache(formatted.map(f => f.id)).catch(() => {});
 
       // Set lastSyncTime from today's [REALTIME_SYNC] file or latest file
       const todayFileName = getTodayRealtimeFileName();
@@ -1748,13 +1833,20 @@ Dyno Dashboard Auto-Mail`
   }, [userPermissions, userRole]);
 
   const downloadFilesData = async (files, setProgress, explicitReaderToken = null) => {
-    // Filter BEFORE downloading/importing
-    const eligibleFiles = (files || []).filter(f => !isExcludedDailySyncFile(f.name));
-    if (eligibleFiles.length === 0) return;
+    // Filter BEFORE downloading/importing, and skip files already up-to-date in memory
+    const eligibleFiles = (files || []).filter(
+      f => !isExcludedDailySyncFile(f.name) && !(Array.isArray(f.data) && f.data.length > 0)
+    );
+    if (eligibleFiles.length === 0) {
+      if (typeof setProgress === 'function') {
+        setProgress({ active: false, current: 0, total: 0 });
+      }
+      return;
+    }
 
     let missingFiles = eligibleFiles;
 
-    // Fast local cache check from IndexedDB
+    // Fast local cache check from IndexedDB (no partial pruneOldCache here so other categories stay cached!)
     try {
       const { cachedMap, missingFiles: uncached } = await getCachedFiles(eligibleFiles);
       const cachedIds = Object.keys(cachedMap);
@@ -1764,7 +1856,6 @@ Dyno Dashboard Auto-Mail`
       }
 
       missingFiles = uncached;
-      pruneOldCache(eligibleFiles.map(f => f.id)).catch(() => {});
     } catch (cacheErr) {
       console.warn('[dbCache] Cache load notice:', cacheErr);
       missingFiles = eligibleFiles;
@@ -1777,22 +1868,33 @@ Dyno Dashboard Auto-Mail`
       return;
     }
 
+    // Prioritize today's [REALTIME_SYNC] and newest files FIRST so visible KPI cards populate immediately
+    missingFiles = [...missingFiles].sort((a, b) => {
+      const aRt = (a.name || '').startsWith('[REALTIME_SYNC]') ? 0 : 1;
+      const bRt = (b.name || '').startsWith('[REALTIME_SYNC]') ? 0 : 1;
+      if (aRt !== bRt) return aRt - bRt;
+      const aTime = a.uploadDate instanceof Date ? a.uploadDate.getTime() : 0;
+      const bTime = b.uploadDate instanceof Date ? b.uploadDate.getTime() : 0;
+      return bTime - aTime;
+    });
+
     if (typeof setProgress === 'function') {
       setProgress({ active: true, current: 0, total: missingFiles.length });
     }
     let completedCount = 0;
-    
-    // Group files into batches of 15 to query multiple files in a single HTTP request
-    const batchSize = 15;
+
+    // Priority Wave 1: first 8 newest files (fast KPI paint), then batches of 15 with bounded concurrency (3)
     const batches = [];
-    for (let i = 0; i < missingFiles.length; i += batchSize) {
-      batches.push(missingFiles.slice(i, i + batchSize));
+    if (missingFiles.length > 0) {
+      batches.push(missingFiles.slice(0, 8));
+      for (let i = 8; i < missingFiles.length; i += 15) {
+        batches.push(missingFiles.slice(i, i + 15));
+      }
     }
 
-    const allUpdates = {};
-    const newlyFetchedToCache = [];
-    
-    const promises = batches.map(async (batch) => {
+    const processBatch = async (batch) => {
+      const batchUpdates = {};
+      const batchToCache = [];
       const batchIds = batch.map(f => f.id);
       try {
         const { data, error } = await fetchBatchFromAuthorizedSource(batchIds, explicitReaderToken);
@@ -1962,8 +2064,8 @@ Dyno Dashboard Auto-Mail`
               };
             });
             
-            allUpdates[item.id] = parsedRows;
-            newlyFetchedToCache.push({
+            batchUpdates[item.id] = parsedRows;
+            batchToCache.push({
               id: item.id,
               name: file.name,
               uploadDate: file.uploadDate,
@@ -1978,17 +2080,24 @@ Dyno Dashboard Auto-Mail`
         console.error(`Caught error fetching batch:`, err);
       } finally {
         completedCount += batch.length;
+        if (Object.keys(batchUpdates).length > 0) {
+          setUploadedFiles(prev => prev.map(f => batchUpdates[f.id] ? { ...f, data: batchUpdates[f.id] } : f));
+          saveFilesToCache(batchToCache).catch(() => {});
+        }
         if (typeof setProgress === 'function') {
           setProgress(prev => ({ ...prev, current: completedCount }));
         }
       }
-    });
-    
-    await Promise.all(promises);
+    };
 
-    if (Object.keys(allUpdates).length > 0) {
-      setUploadedFiles(prev => prev.map(f => allUpdates[f.id] ? { ...f, data: allUpdates[f.id] } : f));
-      saveFilesToCache(newlyFetchedToCache).catch(() => {});
+    // Execute Wave 1 immediately for fast KPI paint, then remaining batches with bounded concurrency = 3
+    if (batches.length > 0) {
+      await processBatch(batches[0]);
+    }
+    const remaining = batches.slice(1);
+    const MAX_CONCURRENT = 3;
+    for (let i = 0; i < remaining.length; i += MAX_CONCURRENT) {
+      await Promise.all(remaining.slice(i, i + MAX_CONCURRENT).map(processBatch));
     }
 
     if (typeof setProgress === 'function') {
@@ -5924,6 +6033,14 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                 Last updated: {lastSyncTime ? `${lastSyncTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '12:01 AM'}
               </div>
             )}
+
+            {/* Compact Live Uniware Synchronization Status Indicator (Green/Amber/Red + Freshness Popover) */}
+            <SyncStatusBadge
+              syncStatus={liveSyncStatus}
+              frontendRefreshTime={frontendRefreshTime}
+              isSyncing={isSyncing}
+              syncError={syncError}
+            />
 
             {/* Box 2: Operational Sync / Refresh Button (Admin & Editor; Hidden for Readers) */}
             {canOperate && (

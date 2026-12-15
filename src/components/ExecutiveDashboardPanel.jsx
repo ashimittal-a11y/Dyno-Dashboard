@@ -36,9 +36,11 @@ export const ExecutiveDashboardPanel = ({
   const [drilldownKey, setDrilldownKey] = useState(null);
   const [showConfidenceDetails, setShowConfidenceDetails] = useState(false);
 
+  // Skip heavy aggregation while collapsed so initial dashboard load & filter changes stay instant
   const intel = useMemo(
-    () =>
-      computeExecutiveIntelligence({
+    () => {
+      if (!isExpanded) return null;
+      return computeExecutiveIntelligence({
         salesData,
         allSalesData,
         returnData,
@@ -50,12 +52,13 @@ export const ExecutiveDashboardPanel = ({
         lastSyncTime,
         isFy25Loading,
         canAccessFy25,
-      }),
-    [salesData, allSalesData, returnData, cancellationData, fy25SalesData, goals, referenceDate, selectedPeriodLabel, lastSyncTime, isFy25Loading, canAccessFy25]
+      });
+    },
+    [isExpanded, salesData, allSalesData, returnData, cancellationData, fy25SalesData, goals, referenceDate, selectedPeriodLabel, lastSyncTime, isFy25Loading, canAccessFy25]
   );
 
-  const activeDrilldown = drilldownKey ? intel.drilldowns?.[drilldownKey] : null;
-  const confTone = intel.dataConfidence.level === 'High' ? 'teal' : intel.dataConfidence.level === 'Moderate' ? 'amber' : 'red';
+  const activeDrilldown = isExpanded && intel && drilldownKey ? intel.drilldowns?.[drilldownKey] : null;
+  const confTone = intel ? (intel.dataConfidence.level === 'High' ? 'teal' : intel.dataConfidence.level === 'Moderate' ? 'amber' : 'red') : 'teal';
 
   return (
     <section
@@ -91,6 +94,7 @@ export const ExecutiveDashboardPanel = ({
         aria-hidden={!isExpanded}
       >
         <div className="dyno2-accordion-inner">
+          {intel && (
           <div className="dyno2-accordion-content">
             <div className="dyno2-accordion-toolbar">
               <p className="dyno2-subtitle" style={{ margin: 0 }}>
@@ -344,6 +348,7 @@ export const ExecutiveDashboardPanel = ({
         </div>
       </div>
           </div>
+          )}
         </div>
       </div>
     </section>

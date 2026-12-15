@@ -57,6 +57,69 @@ def _get_cached_files_metadata(force_refresh=False):
     return items
 
 
+# Intelligent bounded LRU cache for immutable historical file payloads keyed by (file_id, upload_date).
+# Live [REALTIME_SYNC] files use a short TTL (30s) and are invalidated immediately after sync.
+_payload_cache_lock = threading.Lock()
+_payload_cache = {}  # file_id -> {"upload_date": str, "row": dict, "exp": float, "ts": float}
+_PAYLOAD_CACHE_MAX_ITEMS = int(os.environ.get("DYNO_PAYLOAD_CACHE_MAX", "200"))
+_PAYLOAD_HIST_TTL = int(os.environ.get("DYNO_HIST_CACHE_TTL", "900"))  # 15 min for immutable historical files
+_PAYLOAD_LIVE_TTL = int(os.environ.get("DYNO_LIVE_CACHE_TTL", "30"))   # 30 sec for live [REALTIME_SYNC]
+
+
+def invalidate_files_cache(realtime_only=False):
+    """Invalidate cached metadata and file payloads immediately after sync or upload."""
+    with _meta_cache_lock:
+        _meta_cache["items"] = None
+        _meta_cache["exp"] = 0
+    with _payload_cache_lock:
+        if realtime_only:
+            to_del = [
+                fid for fid, entry in _payload_cache.items()
+                if str((entry.get("row") or {}).get("name") or "").startswith("[REALTIME_SYNC]")
+            ]
+            for fid in to_del:
+                _payload_cache.pop(fid, None)
+        else:
+            _payload_cache.clear()
+
+
+def _get_cached_files_data_by_ids(authorized_ids, meta_by_id):
+    now = time.time()
+    hits = {}
+    missing = []
+    with _payload_cache_lock:
+        for fid in authorized_ids:
+            meta = meta_by_id.get(fid) or {}
+            target_ud = str(meta.get("upload_date") or "")
+            entry = _payload_cache.get(fid)
+            if entry and entry["exp"] > now and entry["upload_date"] == target_ud:
+                entry["ts"] = now
+                hits[fid] = entry["row"]
+            else:
+                missing.append(fid)
+
+    if missing:
+        fetched_rows = fetch_supabase_files_data_by_ids(missing)
+        with _payload_cache_lock:
+            for r in fetched_rows:
+                fid = str(r["id"])
+                name = str(r.get("name") or "")
+                ttl = _PAYLOAD_LIVE_TTL if name.startswith("[REALTIME_SYNC]") else _PAYLOAD_HIST_TTL
+                _payload_cache[fid] = {
+                    "upload_date": str(r.get("upload_date") or ""),
+                    "row": r,
+                    "exp": now + ttl,
+                    "ts": now,
+                }
+                hits[fid] = r
+            if len(_payload_cache) > _PAYLOAD_CACHE_MAX_ITEMS:
+                oldest = sorted(_payload_cache.items(), key=lambda kv: kv[1]["ts"])
+                for fid, _ in oldest[: len(_payload_cache) - _PAYLOAD_CACHE_MAX_ITEMS]:
+                    _payload_cache.pop(fid, None)
+
+    return [hits[fid] for fid in authorized_ids if fid in hits]
+
+
 def _error_response(message, code="ERROR", status=400):
     return jsonify({"success": False, "error": message, "code": code}), status
 
@@ -663,7 +726,7 @@ def reader_fetch_files_batch():
                 )
             authorized_ids.append(fid_str)
 
-        rows = fetch_supabase_files_data_by_ids(authorized_ids)
+        rows = _get_cached_files_data_by_ids(authorized_ids, meta_by_id)
         # Double-verify returned rows' categories before returning
         safe_rows = []
         for r in rows:

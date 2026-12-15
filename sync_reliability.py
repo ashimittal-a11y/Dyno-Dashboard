@@ -9,6 +9,7 @@ Provides:
 - Idempotent sync execution wrapper with order-line deduplication & payload checksums.
 """
 
+import json
 import os
 import socket
 import sqlite3
@@ -76,9 +77,47 @@ class SqliteSyncLeaseStore:
                     duplicates_removed INTEGER DEFAULT 0,
                     started_at TEXT NOT NULL,
                     finished_at TEXT,
-                    error_type TEXT
+                    error_type TEXT,
+                    error_message TEXT,
+                    mode TEXT DEFAULT 'incremental',
+                    duration_ms INTEGER DEFAULT 0
                 )
                 """
+            )
+            existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sync_runs)").fetchall()}
+            for col_name, col_def in [
+                ("error_message", "TEXT"),
+                ("mode", "TEXT DEFAULT 'incremental'"),
+                ("duration_ms", "INTEGER DEFAULT 0"),
+            ]:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE sync_runs ADD COLUMN {col_name} {col_def}")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sync_checkpoints (
+                    ist_date TEXT PRIMARY KEY,
+                    last_checkpoint_utc TEXT NOT NULL,
+                    last_success_at TEXT NOT NULL,
+                    last_mode TEXT NOT NULL DEFAULT 'incremental',
+                    total_orders INTEGER DEFAULT 0,
+                    total_rows INTEGER DEFAULT 0,
+                    next_scheduled_at TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sync_today_orders (
+                    ist_date TEXT NOT NULL,
+                    order_code TEXT NOT NULL,
+                    order_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (ist_date, order_code)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sync_runs_lock_finished ON sync_runs (lock_name, finished_at DESC)"
             )
         finally:
             conn.close()
@@ -162,14 +201,29 @@ class SqliteSyncLeaseStore:
         finally:
             conn.close()
 
-    def record_run(self, run_id, lock_name, status, checksum=None, orders=0, rows=0, dups=0, started_at=None, finished_at=None, error_type=None):
+    def record_run(
+        self,
+        run_id,
+        lock_name,
+        status,
+        checksum=None,
+        orders=0,
+        rows=0,
+        dups=0,
+        started_at=None,
+        finished_at=None,
+        error_type=None,
+        error_message=None,
+        mode="incremental",
+        duration_ms=0,
+    ):
         conn = self._connect()
         try:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO sync_runs
-                (run_id, lock_name, status, payload_checksum, orders_count, rows_count, duplicates_removed, started_at, finished_at, error_type)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (run_id, lock_name, status, payload_checksum, orders_count, rows_count, duplicates_removed, started_at, finished_at, error_type, error_message, mode, duration_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -182,6 +236,9 @@ class SqliteSyncLeaseStore:
                     started_at or _utc_iso(),
                     finished_at,
                     error_type,
+                    str(error_message)[:500] if error_message else None,
+                    mode or "incremental",
+                    int(duration_ms or 0),
                 ),
             )
         finally:
@@ -195,6 +252,125 @@ class SqliteSyncLeaseStore:
                 (lock_name,),
             ).fetchone()
             return row["payload_checksum"] if row else None
+        finally:
+            conn.close()
+
+    def get_checkpoint(self, ist_date):
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT ist_date, last_checkpoint_utc, last_success_at, last_mode, total_orders, total_rows, next_scheduled_at FROM sync_checkpoints WHERE ist_date = ?",
+                (ist_date,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def save_checkpoint(self, ist_date, last_checkpoint_utc, last_success_at=None, last_mode="incremental", total_orders=0, total_rows=0, next_scheduled_at=None):
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO sync_checkpoints
+                (ist_date, last_checkpoint_utc, last_success_at, last_mode, total_orders, total_rows, next_scheduled_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ist_date,
+                    last_checkpoint_utc,
+                    last_success_at or _utc_iso(),
+                    last_mode or "incremental",
+                    int(total_orders or 0),
+                    int(total_rows or 0),
+                    next_scheduled_at,
+                ),
+            )
+        finally:
+            conn.close()
+
+    def upsert_today_orders(self, ist_date, orders):
+        if not orders:
+            return 0
+        now_iso = _utc_iso()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            rows_to_write = []
+            for o in orders:
+                code = str(o.get("code") or "").strip()
+                if not code:
+                    continue
+                rows_to_write.append((ist_date, code, json.dumps(o, separators=(",", ":")), now_iso))
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO sync_today_orders (ist_date, order_code, order_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows_to_write,
+            )
+            conn.execute("COMMIT")
+            return len(rows_to_write)
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def load_today_orders(self, ist_date):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT order_json FROM sync_today_orders WHERE ist_date = ?",
+                (ist_date,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                try:
+                    out.append(json.loads(r["order_json"]))
+                except Exception:
+                    pass
+            return out
+        finally:
+            conn.close()
+
+    def prune_old_day_orders(self, keep_ist_date):
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM sync_today_orders WHERE ist_date != ?", (keep_ist_date,))
+        finally:
+            conn.close()
+
+    def get_sync_status_summary(self, lock_name="realtime_sales_sync", interval_seconds=120):
+        conn = self._connect()
+        try:
+            active_lock = self.get_active_lock(lock_name=lock_name)
+            latest_run = conn.execute(
+                "SELECT * FROM sync_runs WHERE lock_name = ? ORDER BY started_at DESC LIMIT 1",
+                (lock_name,),
+            ).fetchone()
+            last_success = conn.execute(
+                "SELECT * FROM sync_runs WHERE lock_name = ? AND status = 'succeeded' ORDER BY finished_at DESC LIMIT 1",
+                (lock_name,),
+            ).fetchone()
+            last_failure = conn.execute(
+                "SELECT * FROM sync_runs WHERE lock_name = ? AND status = 'failed' ORDER BY finished_at DESC LIMIT 1",
+                (lock_name,),
+            ).fetchone()
+            latest_cp = conn.execute(
+                "SELECT * FROM sync_checkpoints ORDER BY last_success_at DESC LIMIT 1"
+            ).fetchone()
+            return {
+                "in_progress": bool(active_lock),
+                "active_lock": active_lock,
+                "latest_run": dict(latest_run) if latest_run else None,
+                "last_success": dict(last_success) if last_success else None,
+                "last_failure": dict(last_failure) if last_failure else None,
+                "checkpoint": dict(latest_cp) if latest_cp else None,
+                "interval_seconds": int(interval_seconds),
+            }
         finally:
             conn.close()
 

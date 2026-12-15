@@ -7,7 +7,7 @@
 const DB_NAME = 'DynoDashboardDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'file_cache';
-const MAX_CACHE_ENTRIES = 250;
+const MAX_CACHE_ENTRIES = 1500; // Holds all historical + inventory + FY25 files without thrashing
 const MAX_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 let dbPromise = null;

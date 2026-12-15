@@ -1,3 +1,4 @@
+import gzip
 import io
 from flask import Flask, request, send_file, jsonify
 from flask_cors import CORS
@@ -62,6 +63,36 @@ app.register_blueprint(auth_bp)
 app.register_blueprint(safe_ops_bp)
 app.register_blueprint(finance_bp)
 app.register_blueprint(intelligence_bp)
+
+
+@app.after_request
+def compress_large_json_responses(response):
+    """Gzip-compress JSON/text API responses > 1KB when client supports gzip (cuts batch payloads ~85%)."""
+    try:
+        if (
+            response.status_code < 200
+            or response.status_code >= 300
+            or response.direct_passthrough
+            or "Content-Encoding" in response.headers
+            or "gzip" not in (request.headers.get("Accept-Encoding") or "").lower()
+        ):
+            return response
+        ctype = (response.content_type or "").lower()
+        if "json" not in ctype and "text/" not in ctype:
+            return response
+        raw = response.get_data()
+        if not raw or len(raw) < 1024:
+            return response
+        compressed = gzip.compress(raw, compresslevel=5)
+        response.set_data(compressed)
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers["Content-Length"] = str(len(compressed))
+        vary = response.headers.get("Vary", "")
+        if "Accept-Encoding" not in vary:
+            response.headers["Vary"] = f"{vary}, Accept-Encoding".strip(", ")
+    except Exception:
+        pass
+    return response
 
 @app.route('/api/generate_report', methods=['POST'])
 def generate_report():
@@ -596,19 +627,26 @@ def send_po_email():
 
 import threading
 import time
-from sync_worker import execute_sync
+from sync_worker import execute_sync, is_uniware_configured, reconcile_today_with_uniware
+from auth_routes import invalidate_files_cache
+from sync_reliability import get_sync_lease_store
+
+SYNC_INTERVAL_SECONDS = max(60, int(os.environ.get('DYNO_SYNC_INTERVAL_SECONDS', '120')))
+
 
 def start_background_sync_worker():
     def loop():
         time.sleep(5)
         while True:
             try:
-                print("[Railway Sync Worker] Running today's real-time sync...")
+                print("[Railway Sync Worker] Running incremental real-time sync...")
                 res = execute_sync()
+                if res and res.get("success") and not res.get("skipped"):
+                    invalidate_files_cache(realtime_only=True)
                 print(f"[Railway Sync Worker] Finished: {res}")
             except Exception as e:
-                print(f"[Railway Sync Worker] Exception: {e}")
-            time.sleep(300)
+                print(f"[Railway Sync Worker] Exception: {type(e).__name__}: {e}")
+            time.sleep(SYNC_INTERVAL_SECONDS)
 
     t = threading.Thread(target=loop, daemon=True)
     t.start()
@@ -620,6 +658,89 @@ _explicit_disable = os.environ.get('DYNO_DISABLE_BACKGROUND_SYNC', '0').strip() 
 if (_is_railway_env or _explicit_enable) and not _explicit_disable:
     start_background_sync_worker()
 
+
+@app.route('/api/sync/status', methods=['GET'])
+def sync_status_route():
+    """Return live Uniware synchronization status, freshness, last error, and schedule."""
+    _, auth_err = require_authenticated(allow_password_change_pending=False)
+    if auth_err:
+        return auth_err
+    try:
+        from datetime import datetime, timezone
+        store = get_sync_lease_store()
+        summary = store.get_sync_status_summary(
+            lock_name="realtime_sales_sync",
+            interval_seconds=SYNC_INTERVAL_SECONDS,
+        )
+        configured = is_uniware_configured()
+        latest = summary.get("latest_run")
+        last_ok = summary.get("last_success")
+        last_fail = summary.get("last_failure")
+        cp = summary.get("checkpoint")
+        in_progress = bool(summary.get("in_progress"))
+
+        last_success_at = (cp or {}).get("last_success_at") or (last_ok or {}).get("finished_at")
+        freshness_seconds = None
+        if last_success_at:
+            try:
+                dt = datetime.fromisoformat(str(last_success_at).replace("Z", "+00:00"))
+                freshness_seconds = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+            except Exception:
+                freshness_seconds = None
+
+        # Never report healthy when the latest run failed
+        latest_failed = bool(latest and latest.get("status") == "failed")
+        if not configured:
+            health = "unconfigured"
+        elif latest_failed:
+            health = "failed"
+        elif freshness_seconds is None:
+            health = "delayed"
+        elif freshness_seconds <= max(300, SYNC_INTERVAL_SECONDS * 2 + 60):
+            health = "healthy"
+        else:
+            health = "delayed"
+
+        return jsonify({
+            "success": True,
+            "uniware_connected": configured and not latest_failed,
+            "uniware_configured": configured,
+            "health": health,
+            "in_progress": in_progress,
+            "last_success_at": last_success_at,
+            "freshness_seconds": freshness_seconds,
+            "last_mode": (cp or {}).get("last_mode") or (last_ok or {}).get("mode"),
+            "orders_processed": (cp or {}).get("total_orders") or (last_ok or {}).get("orders_count") or 0,
+            "rows_processed": (cp or {}).get("total_rows") or (last_ok or {}).get("rows_count") or 0,
+            "last_duration_ms": (latest or last_ok or {}).get("duration_ms") or 0,
+            "next_scheduled_at": (cp or {}).get("next_scheduled_at"),
+            "interval_seconds": SYNC_INTERVAL_SECONDS,
+            "last_failure": {
+                "at": last_fail.get("finished_at"),
+                "error_type": last_fail.get("error_type"),
+                "message": last_fail.get("error_message"),
+            } if last_fail else None,
+            "latest_failed": latest_failed,
+        }), 200
+    except Exception as e:
+        print(f"[Sync Status Error] /api/sync/status failed: {type(e).__name__}")
+        return jsonify({"success": False, "error": "Unable to retrieve synchronization status."}), 500
+
+
+@app.route('/api/sync/reconcile', methods=['GET'])
+def sync_reconcile_route():
+    """Run read-only live reconciliation between Uniware and Supabase for today (IST)."""
+    _, auth_err = require_editor_or_admin()
+    if auth_err:
+        return auth_err
+    try:
+        report = reconcile_today_with_uniware()
+        return jsonify(report), 200
+    except Exception as e:
+        print(f"[Sync Reconcile Error] /api/sync/reconcile failed: {type(e).__name__}: {e}")
+        return jsonify({"success": False, "error": "Reconciliation check failed.", "code": "RECONCILE_ERROR"}), 500
+
+
 @app.route('/api/sync', methods=['POST'])
 def trigger_realtime_sync_route():
     _, auth_err = require_editor_or_admin()
@@ -627,11 +748,19 @@ def trigger_realtime_sync_route():
         return auth_err
     try:
         res = execute_sync()
+        if res and res.get("success") and not res.get("skipped"):
+            invalidate_files_cache(realtime_only=True)
         return jsonify(res)
     except PermissionError as e:
         return jsonify({"success": False, "error": str(e), "code": "ISOLATED_MODE"}), 403
-    except RuntimeError:
-        return jsonify({"success": False, "error": "Uniware synchronization is not configured on this server.", "code": "SYNC_NOT_CONFIGURED"}), 503
+    except RuntimeError as e:
+        msg = str(e)
+        is_cfg = "not configured" in msg.lower()
+        return jsonify({
+            "success": False,
+            "error": "Uniware synchronization is not configured on this server." if is_cfg else msg,
+            "code": "SYNC_NOT_CONFIGURED" if is_cfg else "SYNC_FAILED",
+        }), 503 if is_cfg else 502
     except Exception as e:
         print(f"[Sync Error] /api/sync failed: {type(e).__name__}")
         return jsonify({"success": False, "error": "Real-time synchronization failed. Please try again later.", "code": "SYNC_ERROR"}), 500

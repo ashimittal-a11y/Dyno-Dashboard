@@ -57,7 +57,7 @@ export function isExcludeConfigArchivesEnabled() {
   }
 }
 
-const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+const COOLDOWN_MS = 60 * 1000; // 60 seconds (fast incremental sync)
 
 export function getLastSyncTime() {
   if (typeof localStorage === 'undefined') return null;
@@ -311,4 +311,26 @@ export async function syncRealtimeCancellationsToSupabase() {
     rows: [],
     timestamp: new Date()
   };
+}
+
+
+/**
+ * Fetch live Uniware synchronization status, freshness, last failure & next schedule
+ * from the authenticated backend /api/sync/status endpoint.
+ */
+export async function fetchLiveSyncStatus(explicitToken = null) {
+  const token = explicitToken || (await getFreshBearerToken());
+  if (!token) return null;
+  const baseUrl = getBackendBaseUrl();
+  const resp = await fetch(`${baseUrl}/api/sync/status`, {
+    method: 'GET',
+    headers: {
+      'Accept': 'application/json',
+      'Authorization': `Bearer ${token}`,
+    },
+  });
+  if (!resp.ok) {
+    throw new Error(`Sync status HTTP ${resp.status}`);
+  }
+  return resp.json();
 }
