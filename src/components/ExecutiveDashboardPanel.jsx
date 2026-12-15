@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ShieldCheck, TrendingUp, Target, Layers, Calendar, ArrowUpRight, ArrowDownRight, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ShieldCheck, TrendingUp, Target, Layers, Calendar, ArrowUpRight, ArrowDownRight, CheckCircle2, AlertCircle, ChevronDown } from 'lucide-react';
 import { computeExecutiveIntelligence } from '../analytics/executiveIntelligence.js';
 import './DynoV2Panels.css';
 
@@ -31,6 +31,7 @@ export const ExecutiveDashboardPanel = ({
   isFy25Loading = false,
   canAccessFy25 = true,
 }) => {
+  const [isExpanded, setIsExpanded] = useState(false); // Collapsed by default on load & refresh
   const [revenueMode, setRevenueMode] = useState('gross'); // 'gross' | 'net'
   const [drilldownKey, setDrilldownKey] = useState(null);
   const [showConfidenceDetails, setShowConfidenceDetails] = useState(false);
@@ -57,43 +58,72 @@ export const ExecutiveDashboardPanel = ({
   const confTone = intel.dataConfidence.level === 'High' ? 'teal' : intel.dataConfidence.level === 'Moderate' ? 'amber' : 'red';
 
   return (
-    <section className="dyno2-panel" aria-label="DYNO 2.0 Executive Command Centre">
-      <div className="dyno2-header">
-        <div>
+    <section
+      className={`dyno2-panel dyno2-accordion ${isExpanded ? 'expanded' : 'collapsed'}`}
+      aria-label="DYNO 2.0 Executive Command Centre"
+    >
+      <button
+        type="button"
+        className="dyno2-accordion-trigger"
+        onClick={() => setIsExpanded((v) => !v)}
+        aria-expanded={isExpanded}
+        aria-controls="dyno2-executive-accordion-body"
+      >
+        <div className="dyno2-accordion-heading">
           <div className="dyno2-eyebrow">DYNO 2.0 · Executive Command Centre</div>
           <h3 className="dyno2-title">Executive Performance &amp; Revenue Drivers</h3>
-          <p className="dyno2-subtitle">
-            Reporting Date: <strong>{intel.referenceDateDisplay}</strong> · Selected Scope: <strong>{intel.selectedPeriodLabel}</strong> · Click any card for reconciled drill-down
-          </p>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
-          <div className="dyno2-toggle-group">
-            <button
-              type="button"
-              className={`dyno2-toggle-btn ${revenueMode === 'gross' ? 'active' : ''}`}
-              onClick={() => setRevenueMode('gross')}
-            >
-              Gross View
-            </button>
-            <button
-              type="button"
-              className={`dyno2-toggle-btn ${revenueMode === 'net' ? 'active' : ''}`}
-              onClick={() => setRevenueMode('net')}
-            >
-              Validated Net View
-            </button>
-          </div>
-          <button
-            type="button"
-            className={`dyno2-pill ${confTone}`}
-            style={{ cursor: 'pointer', border: 'none' }}
-            onClick={() => setShowConfidenceDetails((v) => !v)}
-            title="Click to view actual data validation checks"
-          >
-            <ShieldCheck size={13} /> Data Confidence: {intel.dataConfidence.level} ({intel.dataConfidence.scorePct}%)
-          </button>
-        </div>
-      </div>
+        <span
+          className="dyno2-accordion-chevron"
+          aria-hidden="true"
+          title={isExpanded ? 'Collapse Executive Performance & Revenue Drivers' : 'Expand Executive Performance & Revenue Drivers'}
+        >
+          <ChevronDown
+            size={18}
+            className={`dyno2-accordion-chevron-icon ${isExpanded ? 'rotated' : ''}`}
+          />
+        </span>
+      </button>
+
+      <div
+        id="dyno2-executive-accordion-body"
+        className={`dyno2-accordion-body ${isExpanded ? 'open' : ''}`}
+        aria-hidden={!isExpanded}
+      >
+        <div className="dyno2-accordion-inner">
+          <div className="dyno2-accordion-content">
+            <div className="dyno2-accordion-toolbar">
+              <p className="dyno2-subtitle" style={{ margin: 0 }}>
+                Reporting Date: <strong>{intel.referenceDateDisplay}</strong> · Selected Scope: <strong>{intel.selectedPeriodLabel}</strong> · Click any card for reconciled drill-down
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
+                <div className="dyno2-toggle-group">
+                  <button
+                    type="button"
+                    className={`dyno2-toggle-btn ${revenueMode === 'gross' ? 'active' : ''}`}
+                    onClick={() => setRevenueMode('gross')}
+                  >
+                    Gross View
+                  </button>
+                  <button
+                    type="button"
+                    className={`dyno2-toggle-btn ${revenueMode === 'net' ? 'active' : ''}`}
+                    onClick={() => setRevenueMode('net')}
+                  >
+                    Validated Net View
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={`dyno2-pill ${confTone}`}
+                  style={{ cursor: 'pointer', border: 'none' }}
+                  onClick={() => setShowConfidenceDetails((v) => !v)}
+                  title="Click to view actual data validation checks"
+                >
+                  <ShieldCheck size={13} /> Data Confidence: {intel.dataConfidence.level} ({intel.dataConfidence.scorePct}%)
+                </button>
+              </div>
+            </div>
 
       {showConfidenceDetails && (
         <div className="dyno2-box" style={{ marginBottom: '1rem', borderColor: 'rgba(0, 242, 196, 0.35)' }}>
@@ -311,6 +341,9 @@ export const ExecutiveDashboardPanel = ({
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+          </div>
         </div>
       </div>
     </section>

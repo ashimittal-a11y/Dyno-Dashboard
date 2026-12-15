@@ -225,3 +225,115 @@
   font-weight: 600;
   cursor: pointer;
 }
+
+
+/* Collapsible Accordion Styles for Executive Performance & Revenue Drivers */
+.dyno2-panel.dyno2-accordion {
+  transition: padding 0.25s ease, margin 0.25s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.dyno2-panel.dyno2-accordion.collapsed {
+  margin-top: 0.4rem;
+  margin-bottom: 1rem;
+  padding: 0.78rem 1.25rem;
+}
+
+.dyno2-panel.dyno2-accordion.collapsed:hover {
+  border-color: rgba(186, 84, 245, 0.52);
+  box-shadow: 0 10px 28px rgba(186, 84, 245, 0.14);
+}
+
+.dyno2-panel.dyno2-accordion.expanded {
+  margin-top: 0.65rem;
+  margin-bottom: 1.5rem;
+  padding: 1.25rem 1.5rem;
+}
+
+.dyno2-accordion-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  outline: none;
+}
+
+.dyno2-accordion-trigger:focus-visible {
+  outline: 2px solid rgba(186, 84, 245, 0.75);
+  outline-offset: 6px;
+  border-radius: 8px;
+}
+
+.dyno2-accordion-heading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dyno2-accordion-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: rgba(186, 84, 245, 0.14);
+  border: 1px solid rgba(186, 84, 245, 0.35);
+  color: #e9d5ff;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.dyno2-accordion-trigger:hover .dyno2-accordion-chevron {
+  background: rgba(186, 84, 245, 0.28);
+  border-color: rgba(186, 84, 245, 0.65);
+  color: #ffffff;
+}
+
+.dyno2-accordion-chevron-icon {
+  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+  transform: rotate(0deg);
+}
+
+.dyno2-accordion-chevron-icon.rotated {
+  transform: rotate(180deg);
+}
+
+.dyno2-accordion-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.28s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease;
+}
+
+.dyno2-accordion-body.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.dyno2-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.dyno2-accordion-content {
+  margin-top: 0.95rem;
+  padding-top: 0.95rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dyno2-accordion-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.05rem;
+}
