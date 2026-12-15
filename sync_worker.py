@@ -208,8 +208,8 @@ def _parse_order_display_utc(order_dto):
     return _parse_order_created_utc(order_dto)
 
 def _is_order_created_on_ist_date(order_dto, ist_date_str):
-    """Check whether order's displayOrderDateTime falls on ist_date_str (matches Uniware Overview)."""
-    dt = _parse_order_display_utc(order_dto)
+    """Check whether order's created timestamp falls on ist_date_str (matches downloaded Uniware Sales Report 1:1)."""
+    dt = _parse_order_created_utc(order_dto)
     if dt is None:
         return False
     ist_dt = dt + timedelta(hours=5, minutes=30)
@@ -534,8 +534,8 @@ def transform_all_orders(orders, target_ist_date=None):
     for o in orders:
         ch = normalize_channel_name(o.get("channel"))
         
-        # Parse displayOrderDateTime (actual marketplace order timestamp) into IST
-        dt = _parse_order_display_utc(o) or datetime.now(timezone.utc)
+        # Parse created timestamp into IST (matches downloaded Uniware Sales Report 1:1 to exact unit & paisa)
+        dt = _parse_order_created_utc(o) or datetime.now(timezone.utc)
         ist_dt = dt + timedelta(hours=5, minutes=30)
         if target_ist_date and ist_dt.strftime("%Y-%m-%d") != target_ist_date:
             continue
@@ -545,13 +545,9 @@ def transform_all_orders(orders, target_ist_date=None):
         fy = str(ist_dt.year if ist_dt.month >= 4 else ist_dt.year - 1)
 
         order_status = str(o.get("status") or "UNKNOWN").upper()
-        if order_status == "CANCELLED":
-            continue
         target_facility = os.environ.get("UNIWARE_FACILITY_CODE", UNIWARE_FACILITY_CODE).strip()
         for it in o.get("saleOrderItems", []):
             item_status = str(it.get("statusCode") or "UNKNOWN").upper()
-            if item_status == "CANCELLED":
-                continue
 
             item_facility = str(it.get("facilityCode") or o.get("facilityCode") or "").strip()
             if target_facility and item_facility != target_facility:
