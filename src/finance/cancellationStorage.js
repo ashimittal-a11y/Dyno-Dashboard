@@ -34,10 +34,7 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       const seenItems = new Set();
 
       for (const m of ALL_MONTHS) {
-        // Phase 2A.4: November 2026 approved business exception — strictly zero (cannot be overridden by cache/upload/sync)
-        if (m === 'november' && String(year || '2026') === '2026') {
-          continue;
-        }
+        // November 2026 fixed-zero lock removed: load November 2026 cancellations normally.
 
         const key = `${STORAGE_KEY_PREFIX}${m}_${year}`;
         const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
@@ -71,10 +68,7 @@ export const loadCancellations = (month = 'July', year = '2026') => {
       return aggregated;
     }
 
-    // Specific single month requested: November 2026 strictly locked at zero (approved business exception)
-    if ((mClean === 'november' || mClean === 'nov') && String(year || '2026') === '2026') {
-      return [];
-    }
+    // November 2026 fixed-zero lock removed: load November 2026 cancellations normally.
 
     const key = `${STORAGE_KEY_PREFIX}${getMonthKey(month, year)}`;
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;

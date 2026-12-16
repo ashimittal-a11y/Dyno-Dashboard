@@ -119,14 +119,6 @@ export const FinanceSection = ({
 
   // Load cancellations when primary month or year changes or when prop updates
   useEffect(() => {
-    const isNov2026 = (primaryMonth.toLowerCase() === 'november' || (Array.isArray(selectedMonth) && selectedMonth.length === 1 && String(selectedMonth[0]).toLowerCase() === 'november')) && selectedFY === '2026';
-
-    if (isNov2026) {
-      // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of uploaded/cached/synced records
-      setCancellationsData([]);
-      return;
-    }
-
     if (propCancellationData && propCancellationData.length > 0) {
       // Supabase has cancellation data loaded in the app; respect active filter
       setCancellationsData(propCancellationData);

@@ -35,10 +35,9 @@ export const AVAILABILITY_LABELS = Object.freeze({
 /**
  * Checks whether a (month, year/fy) pair refers to the protected November 2026 exception.
  */
-export const isNovember2026Exception = (month, yearOrFy = '2026') => {
-  const m = String(month || '').trim().toLowerCase();
-  const y = String(yearOrFy || '2026').trim();
-  return (m === 'november' || m === 'nov') && y === '2026';
+export const isNovember2026Exception = () => {
+  // November 2026 fixed-zero lock removed per business approval; uploaded Excel data now renders normally.
+  return false;
 };
 
 /**
@@ -125,11 +124,7 @@ export const filterReliableCancellationRows = ({
     const month = String(row.monthName || row.month || 'Unknown').trim();
     const fy = String(row.fy || row.year || '2026').trim();
 
-    // STRICT BUSINESS EXCEPTION: November 2026 cancellations MUST remain zero
-    // regardless of whether a record was uploaded, cached, or synchronized.
-    if (isNovember2026Exception(month, fy)) {
-      return false;
-    }
+    // November 2026 fixed-zero lock removed: allow uploaded November 2026 cancellation records.
 
     // Prevent July seed/fallback rows from leaking into non-July selections
     if (row.is_july_default_fallback && hasMonthFilter && !selMonths.includes('july')) {

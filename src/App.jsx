@@ -4348,10 +4348,7 @@ Dyno Dashboard Auto-Mail`
       const channel = normalizeChannelName(row.channel_name || row.channel || row.raw_channel) || 'OTHER';
       const fy = String(row.fy || row.year || '2026');
 
-      // Phase 2A.4: November 2026 approved business exception — strictly zero regardless of uploaded/cached/synced rows
-      if (String(month).toLowerCase() === 'november' && fy === '2026') {
-        return false;
-      }
+      // November 2026 fixed-zero lock removed: display uploaded November 2026 cancellation data normally.
 
       const itemCode = row.order_item_code || row.orderItemCode || row.code;
       if (itemCode) {

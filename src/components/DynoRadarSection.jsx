@@ -65,7 +65,7 @@ export const DynoRadarSection = ({
             </div>
             <h2 className="dyno2-title" style={{ fontSize: '1.4rem' }}>Risk, Anomaly &amp; Opportunity Detection Centre</h2>
             <p className="dyno2-subtitle">
-              Thresholds are configurable proposals (not yet approved company policy). November 2026 zero cancellations are recognized as an approved exception.
+              Thresholds are configurable proposals (not yet approved company policy).
             </p>
           </div>
           <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>

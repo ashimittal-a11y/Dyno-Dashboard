@@ -119,6 +119,13 @@ export const answerDynoAiQuestion = (
 
   // 3. Deterministic Grounded Intent Routing
   if (q.includes('november') && q.includes('cancellation')) {
+    const novRows = (cancellationData || []).filter((r) => {
+      const m = String(r.monthName || r.month || '').trim().toLowerCase();
+      const fy = String(r.fy || r.year || '2026').trim();
+      return (m === 'november' || m === 'nov') && fy === '2026';
+    });
+    const novUnits = novRows.reduce((s, r) => s + (Number(r.units) || 0), 0);
+    const novVal = novRows.reduce((s, r) => s + (Number(r.price ?? r.priceVal ?? r.new_sp ?? 0) || 0), 0);
     return {
       ok: true,
       blockedBySecurity: false,
@@ -126,15 +133,17 @@ export const answerDynoAiQuestion = (
       engineMode: 'Deterministic Grounded Query Engine (External LLM Disabled)',
       reportingPeriod: 'November 2026',
       lastRefresh: refreshLabel,
-      answer: 'November 2026 cancellations are locked at 0 units and ₹0 under an approved business exception. Cancellations are sourced exclusively from manual Excel uploads (never Uniware), and no uploaded, cached, or synced record can override November 2026 zero without separate business authorization.',
+      answer: novRows.length > 0
+        ? `November 2026 cancellations total ${novUnits.toLocaleString('en-IN')} units (₹${Math.round(novVal).toLocaleString('en-IN')}) from uploaded manual Excel cancellation files.`
+        : 'No manual Excel cancellation file has been uploaded for November 2026 yet. Once uploaded, November 2026 cancellations will display automatically.',
       metrics: [
-        { label: 'November 2026 Cancelled Units', value: '0' },
-        { label: 'November 2026 Cancelled Value', value: '₹0' },
-        { label: 'Availability State', value: 'Approved Business Exception (Zero)' },
+        { label: 'November 2026 Cancelled Units', value: novUnits.toLocaleString('en-IN') },
+        { label: 'November 2026 Cancelled Value', value: `₹${Math.round(novVal).toLocaleString('en-IN')}` },
+        { label: 'Availability State', value: novRows.length > 0 ? 'Data Available' : 'Missing Source File' },
       ],
       dataSource: 'cancellationReliability.js (Manual Excel Policy)',
       sourceSection: 'finance',
-      missingDataLimitations: 'None — explicitly approved zero exception.',
+      missingDataLimitations: novRows.length > 0 ? 'None.' : 'Upload the November 2026 cancellation Excel file in Finance.',
     };
   }
 

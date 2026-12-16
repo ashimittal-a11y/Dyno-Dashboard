@@ -296,7 +296,7 @@ export const runDynoRadarScan = ({
       severity: cancAvail.state === CANCELLATION_AVAILABILITY_STATES.INVALID_SOURCE_FILE ? 'Critical' : 'Warning',
       entity: `Cancellations (${selectedMonth} ${selectedFY})`,
       actualMetric: cancAvail.label,
-      thresholdUsed: 'Manual Excel cancellation source required (excl. Nov 2026 exception)',
+      thresholdUsed: 'Manual Excel cancellation source required',
       evidence: { state: cancAvail.state, month: selectedMonth, year: selectedFY },
       sourceSection: 'finance',
       department: 'Operations',
