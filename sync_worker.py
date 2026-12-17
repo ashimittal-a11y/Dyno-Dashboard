@@ -875,7 +875,19 @@ def _execute_sync_unlocked(force_full=False):
         payload_checksum = compute_rows_checksum(rows)
         prev_checksum = store.get_last_successful_checksum(lock_name="realtime_sales_sync")
         existing = [f for f in all_files if f.get("name") == file_name]
-        idempotent_noop = bool(prev_checksum and prev_checksum == payload_checksum and existing)
+        # Detect if an external/legacy writer modified the Supabase row since our last write:
+        # if Supabase's upload_date or record_count differs from our last checkpoint, force repair!
+        externally_modified = False
+        if existing and checkpoint and checkpoint.get("last_success_at"):
+            try:
+                sb_ud = datetime.fromisoformat(str(existing[0].get("upload_date") or "").replace("Z", "+00:00"))
+                our_ud = datetime.fromisoformat(str(checkpoint["last_success_at"]).replace("Z", "+00:00"))
+                if abs((sb_ud - our_ud).total_seconds()) > 15 or int(existing[0].get("record_count") or 0) != len(rows):
+                    externally_modified = True
+                    print(f"[Python Sync] Detected external overwrite on '{file_name}' (sb={existing[0].get('upload_date')}, ours={checkpoint['last_success_at']}). Forcing clean repair!")
+            except Exception:
+                externally_modified = True
+        idempotent_noop = bool(prev_checksum and prev_checksum == payload_checksum and existing and not externally_modified)
 
         if not idempotent_noop:
             new_file_entry = {
