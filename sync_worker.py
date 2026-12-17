@@ -537,6 +537,10 @@ def transform_all_orders(orders, target_ist_date=None):
         # Parse created timestamp into IST (matches downloaded Uniware Sales Report 1:1 to exact unit & paisa)
         dt = _parse_order_created_utc(o) or datetime.now(timezone.utc)
         ist_dt = dt + timedelta(hours=5, minutes=30)
+        order_display_dt = _parse_order_display_utc(o) or dt
+        order_display_ist = order_display_dt + timedelta(hours=5, minutes=30)
+        order_date_time_str = order_display_ist.strftime("%d/%m/%Y %H:%M:%S")
+        order_hour = order_display_ist.hour
         if target_ist_date and ist_dt.strftime("%Y-%m-%d") != target_ist_date:
             continue
 
@@ -591,6 +595,8 @@ def transform_all_orders(orders, target_ist_date=None):
                 "monthName": month_name,
                 "formattedDate": formatted_date,
                 "parsedDate": dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "orderDateTime": order_date_time_str,
+                "orderHour": order_hour,
                 "channel_name": ch,
                 "item_color": item_color,
                 "item_type_size": str(size),

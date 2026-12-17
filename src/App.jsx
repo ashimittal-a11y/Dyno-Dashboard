@@ -350,6 +350,128 @@ const getIstDateString = (dateVal) => {
   return `${y}-${m}-${day}`;
 };
 
+const formatHourLabel = (hour) => {
+  const h = Number(hour);
+  if (h === 0) return '12 AM';
+  if (h < 12) return `${h} AM`;
+  if (h === 12) return '12 PM';
+  return `${h - 12} PM`;
+};
+
+const formatHourRangeLabel = (hour) => `${formatHourLabel(hour)} - ${formatHourLabel((hour + 1) % 24)}`;
+
+const extractOrderTimeInfo = (rawVal) => {
+  if (rawVal === undefined || rawVal === null || rawVal === '') {
+    return { orderDateTime: null, orderHour: null };
+  }
+  if (rawVal instanceof Date) {
+    if (isNaN(rawVal.getTime())) return { orderDateTime: null, orderHour: null };
+    const dd = String(rawVal.getDate()).padStart(2, '0');
+    const mm = String(rawVal.getMonth() + 1).padStart(2, '0');
+    const yyyy = rawVal.getFullYear();
+    const hh = rawVal.getHours();
+    const mi = String(rawVal.getMinutes()).padStart(2, '0');
+    const ss = String(rawVal.getSeconds()).padStart(2, '0');
+    return {
+      orderDateTime: `${dd}/${mm}/${yyyy} ${String(hh).padStart(2, '0')}:${mi}:${ss}`,
+      orderHour: hh
+    };
+  }
+  if (typeof rawVal === 'number' && !isNaN(rawVal) && rawVal > 1) {
+    const frac = rawVal - Math.floor(rawVal);
+    const totalSecs = Math.round(frac * 86400) % 86400;
+    const hh = Math.floor(totalSecs / 3600);
+    const mi = Math.floor((totalSecs % 3600) / 60);
+    const ss = totalSecs % 60;
+    const excelDate = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+    const dd = String(excelDate.getUTCDate()).padStart(2, '0');
+    const mm = String(excelDate.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = excelDate.getUTCFullYear();
+    return {
+      orderDateTime: `${dd}/${mm}/${yyyy} ${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
+      orderHour: hh
+    };
+  }
+  const str = String(rawVal).trim();
+  if (!str) return { orderDateTime: null, orderHour: null };
+
+  // ISO timestamp with explicit timezone (e.g. from realtime sync) -> convert to IST
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) {
+      const istDate = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+      const dd = String(istDate.getUTCDate()).padStart(2, '0');
+      const mm = String(istDate.getUTCMonth() + 1).padStart(2, '0');
+      const yyyy = istDate.getUTCFullYear();
+      const hh = istDate.getUTCHours();
+      const mi = String(istDate.getUTCMinutes()).padStart(2, '0');
+      const ss = String(istDate.getUTCSeconds()).padStart(2, '0');
+      return {
+        orderDateTime: `${dd}/${mm}/${yyyy} ${String(hh).padStart(2, '0')}:${mi}:${ss}`,
+        orderHour: hh
+      };
+    }
+  }
+
+  // Match dd/mm/yyyy hh:MM:ss, dd-mm-yyyy hh:MM:ss, yyyy-mm-dd hh:MM:ss (optional AM/PM)
+  const timeMatch = str.match(/(?:^|[\sT])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?/i);
+  if (timeMatch) {
+    let hh = parseInt(timeMatch[1], 10);
+    const meridiem = timeMatch[4] ? timeMatch[4].toUpperCase() : null;
+    if (meridiem === 'PM' && hh < 12) hh += 12;
+    if (meridiem === 'AM' && hh === 12) hh = 0;
+    if (hh >= 0 && hh <= 23) {
+      return { orderDateTime: str, orderHour: hh };
+    }
+  }
+
+  return { orderDateTime: null, orderHour: null };
+};
+
+const extractOrderTimeFromNormalizedRow = (normalizedRow) => {
+  if (!normalizedRow || typeof normalizedRow !== 'object') {
+    return { orderDateTime: null, orderHour: null };
+  }
+  const exactKey = 'order_date_as_dd/mm/yyyy_hh:mm:ss';
+  let rawVal = normalizedRow[exactKey];
+  if (rawVal === undefined) {
+    const matchKey = Object.keys(normalizedRow).find(
+      k => k.startsWith('order_date_as_') || k === 'orderdatetime' || k === 'order_date_time' || k === 'order_date'
+    );
+    if (matchKey) rawVal = normalizedRow[matchKey];
+  }
+  return extractOrderTimeInfo(rawVal);
+};
+
+const resolveOrderHourFromRow = (row) => {
+  if (!row || typeof row !== 'object') return null;
+  if (typeof row.orderHour === 'number' && row.orderHour >= 0 && row.orderHour <= 23) {
+    return row.orderHour;
+  }
+  const explicitRaw =
+    row.orderDateTime ??
+    row['order_date_as_dd/mm/yyyy_hh:mm:ss'] ??
+    row['Order Date as dd/mm/yyyy hh:MM:ss'] ??
+    row.order_date;
+  if (explicitRaw !== undefined && explicitRaw !== null && explicitRaw !== '') {
+    const parsed = extractOrderTimeInfo(explicitRaw);
+    if (parsed.orderHour !== null) return parsed.orderHour;
+  }
+  if (row.parsedDate) {
+    const d = row.parsedDate instanceof Date ? row.parsedDate : new Date(row.parsedDate);
+    if (!isNaN(d.getTime())) {
+      const istDate = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+      const istH = istDate.getUTCHours();
+      const istM = istDate.getUTCMinutes();
+      const istS = istDate.getUTCSeconds();
+      if (!(istH === 0 && istM === 0 && istS === 0) || row.orderCode || row.orderItemCode) {
+        return istH;
+      }
+    }
+  }
+  return null;
+};
+
 const getRowDateIso = (row) => {
   if (!row) return null;
   if (row.parsedDate) {
@@ -2060,7 +2182,9 @@ Dyno Dashboard Auto-Mail`
                 channel_name: normalizeChannelName(row.channel_name || row.channelname || row.channel),
                 categories: resolveCategory(row.categories || row.category, row.itemSku || row.barcode, row.item_color || row.itemcolor),
                 item_color: row.item_color || row.itemcolor || row.barcode || 'Unknown',
-                item_type_size: row.item_type_size || row.itemtypesize || row.size || 'Unknown'
+                item_type_size: row.item_type_size || row.itemtypesize || row.size || 'Unknown',
+                orderDateTime: row.orderDateTime || row['order_date_as_dd/mm/yyyy_hh:mm:ss'] || row['Order Date as dd/mm/yyyy hh:MM:ss'] || null,
+                orderHour: resolveOrderHourFromRow(row)
               };
             });
             
@@ -3010,6 +3134,7 @@ Dyno Dashboard Auto-Mail`
         const parsedPriceVal = parseFloat(priceVal) || 0;
 
         const orderItemCodeVal = normalizedRow.order_item_code || normalizedRow.sale_order_item_code || normalizedRow.orderitemcode || null;
+        const orderTimeInfo = extractOrderTimeFromNormalizedRow(normalizedRow);
 
         return {
           parsedDate: dateObj ? dateObj.toISOString() : null,
@@ -3023,7 +3148,9 @@ Dyno Dashboard Auto-Mail`
           categories: resolveCategory(normalizedRow.categories || normalizedRow.category, normalizedRow.item_color || normalizedRow.barcode, normalizedRow.item_color || normalizedRow.itemcolor),
           item_color: normalizedRow.item_color || normalizedRow.itemcolor || normalizedRow.barcode || 'Unknown',
           item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown',
-          ...(orderItemCodeVal ? { orderItemCode: String(orderItemCodeVal).trim() } : {})
+          ...(orderItemCodeVal ? { orderItemCode: String(orderItemCodeVal).trim() } : {}),
+          ...(orderTimeInfo.orderDateTime ? { orderDateTime: orderTimeInfo.orderDateTime } : {}),
+          ...(orderTimeInfo.orderHour !== null ? { orderHour: orderTimeInfo.orderHour } : {})
         };
       });
 
@@ -3532,7 +3659,14 @@ Dyno Dashboard Auto-Mail`
             channel_name: normalizeChannelName(normalizedRow.channel_name || normalizedRow.channelname || normalizedRow.channel),
             categories: normalizedRow.categories || normalizedRow.category || 'Unknown',
             item_color: normalizedRow.item_color || normalizedRow.itemcolor || normalizedRow.barcode || 'Unknown',
-            item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown'
+            item_type_size: normalizedRow.item_type_size || normalizedRow.itemtypesize || normalizedRow.size || 'Unknown',
+            ...(() => {
+              const info = extractOrderTimeFromNormalizedRow(normalizedRow);
+              return {
+                ...(info.orderDateTime ? { orderDateTime: info.orderDateTime } : {}),
+                ...(info.orderHour !== null ? { orderHour: info.orderHour } : {})
+              };
+            })()
           };
         });
 
@@ -4732,6 +4866,14 @@ Dyno Dashboard Auto-Mail`
     const salesByDivision = {};
     const salesByCategory = {};
     const salesByGender = { 'Girls': { sales: 0, units: 0 }, 'Boys': { sales: 0, units: 0 }, 'Unisex': { sales: 0, units: 0 } };
+    const ordersByHour = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      timeLabel: formatHourLabel(hour),
+      timeRange: formatHourRangeLabel(hour),
+      orders: 0,
+      sales: 0
+    }));
+    let hasHourlyOrdersData = false;
 
     filteredData.forEach(row => {
       const val = row.priceVal;
@@ -4761,6 +4903,13 @@ Dyno Dashboard Auto-Mail`
       const gender = getGenderFromItemColor(sku);
       salesByGender[gender].sales += val;
       salesByGender[gender].units += 1;
+
+      const orderHour = resolveOrderHourFromRow(row);
+      if (orderHour !== null && orderHour >= 0 && orderHour <= 23) {
+        ordersByHour[orderHour].orders += 1;
+        ordersByHour[orderHour].sales += val;
+        hasHourlyOrdersData = true;
+      }
     });
 
     const formatChart = (obj) => Object.entries(obj)
@@ -4783,6 +4932,11 @@ Dyno Dashboard Auto-Mail`
       channelData: formatChart(salesByChannel).slice(0, 5),
       divisionData: formatChart(salesByDivision).filter(entry => entry.value > 0),
       categoryData: formatChart(salesByCategory).slice(0, 5),
+      hourlyOrdersData: ordersByHour.map(bucket => ({
+        ...bucket,
+        sales: Math.round(bucket.sales)
+      })),
+      hasHourlyOrdersData,
       genderData: Object.entries(salesByGender)
         .map(([name, dataObj]) => ({ 
           name, 
@@ -5339,6 +5493,24 @@ Dyno Dashboard Auto-Mail`
                 : `Revenue: ${formatCurrency(payload[0].payload.sales)}`}
             </p>
           )}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const OrdersByTimeTooltip = ({ active, payload }) => {
+    if (active && payload && payload.length) {
+      const item = payload[0].payload || {};
+      return (
+        <div className="custom-tooltip">
+          <p className="label">{item.timeRange || item.timeLabel}</p>
+          <p className="value" style={{ color: payload[0].color || 'var(--accent-color)' }}>
+            {formatNumber(item.orders || 0)} Orders
+          </p>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
+            Revenue: {formatCurrency(item.sales || 0)}
+          </p>
         </div>
       );
     }
@@ -8899,6 +9071,37 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                             </Bar>
                           </BarChart>
                         </ResponsiveContainer>
+                      </div>
+                    </div>
+
+                    {/* Time vs Orders */}
+                    <div className="card">
+                      <div className="card-header">
+                        <h3 className="card-title">Time vs Orders</h3>
+                      </div>
+                      <div style={{ height: 300 }}>
+                        {chartsData.hasHourlyOrdersData ? (
+                          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                            <LineChart data={chartsData.hourlyOrdersData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="var(--card-border)" vertical={false} />
+                              <XAxis dataKey="timeLabel" stroke="var(--text-secondary)" tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} interval={2} />
+                              <YAxis stroke="var(--text-secondary)" tick={{ fill: 'var(--text-secondary)' }} allowDecimals={false} />
+                              <Tooltip content={<OrdersByTimeTooltip />} />
+                              <Line
+                                type="monotone"
+                                dataKey="orders"
+                                stroke="var(--accent-color)"
+                                strokeWidth={3}
+                                dot={{ r: 3, fill: 'var(--bg-color)', stroke: 'var(--accent-color)', strokeWidth: 2 }}
+                                activeDot={{ r: 6 }}
+                              />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        ) : (
+                          <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem', textAlign: 'center', padding: '1rem' }}>
+                            No order timestamp data available for the selected period. Upload daily sales files with &ldquo;Order Date as dd/mm/yyyy hh:MM:ss&rdquo; or sync today&apos;s orders to view hourly trends.
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

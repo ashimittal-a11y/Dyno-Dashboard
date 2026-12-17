@@ -33,6 +33,12 @@ export function transformSaleOrderItem(order, item, myntraAvgDiscount) {
 
   // 5. Date Transformation (Asia/Kolkata timezone & fiscal year)
   const dateFields = transformDate(order.created);
+  const orderTimeSrc = order.displayOrderDateTime ?? order.created;
+  const orderTimeDate = orderTimeSrc ? new Date(orderTimeSrc) : new Date(dateFields.parsedDate);
+  const validOrderTime = !isNaN(orderTimeDate.getTime()) ? orderTimeDate : new Date(dateFields.parsedDate);
+  const orderIstDate = new Date(validOrderTime.getTime() + 5.5 * 60 * 60 * 1000);
+  const orderHour = orderIstDate.getUTCHours();
+  const orderDateTime = `${String(orderIstDate.getUTCDate()).padStart(2, '0')}/${String(orderIstDate.getUTCMonth() + 1).padStart(2, '0')}/${orderIstDate.getUTCFullYear()} ${String(orderHour).padStart(2, '0')}:${String(orderIstDate.getUTCMinutes()).padStart(2, '0')}:${String(orderIstDate.getUTCSeconds()).padStart(2, '0')}`;
 
   // 6. Item Directory Enrichment (Category & Division)
   const enrichment = lookupItem(item.itemSku, itemColor);
@@ -62,6 +68,8 @@ export function transformSaleOrderItem(order, item, myntraAvgDiscount) {
     categories: enrichment.categories,
     item_color: itemColor,
     parsedDate: dateFields.parsedDate,
+    orderDateTime,
+    orderHour,
     channel_name: channelName,
     formattedDate: dateFields.formattedDate,
     item_type_size: itemTypeSize,
