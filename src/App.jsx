@@ -4874,6 +4874,10 @@ Dyno Dashboard Auto-Mail`
       sales: 0
     }));
     let hasHourlyOrdersData = false;
+    const todayIstStr = getIstDateString(new Date());
+    const currentIstHour = new Date(Date.now() + 5.5 * 60 * 60 * 1000).getUTCHours();
+    let hasTodayData = false;
+    let hasNonTodayData = false;
 
     filteredData.forEach(row => {
       const val = row.priceVal;
@@ -4904,6 +4908,13 @@ Dyno Dashboard Auto-Mail`
       salesByGender[gender].sales += val;
       salesByGender[gender].units += 1;
 
+      const rowIsoDate = getRowDateIso(row);
+      if (rowIsoDate === todayIstStr) {
+        hasTodayData = true;
+      } else if (rowIsoDate) {
+        hasNonTodayData = true;
+      }
+
       const orderHour = resolveOrderHourFromRow(row);
       if (orderHour !== null && orderHour >= 0 && orderHour <= 23) {
         ordersByHour[orderHour].orders += 1;
@@ -4932,7 +4943,10 @@ Dyno Dashboard Auto-Mail`
       channelData: formatChart(salesByChannel).slice(0, 5),
       divisionData: formatChart(salesByDivision).filter(entry => entry.value > 0),
       categoryData: formatChart(salesByCategory).slice(0, 5),
-      hourlyOrdersData: ordersByHour.map(bucket => ({
+      hourlyOrdersData: (hasTodayData && !hasNonTodayData
+        ? ordersByHour.slice(0, currentIstHour + 1)
+        : ordersByHour
+      ).map(bucket => ({
         ...bucket,
         sales: Math.round(bucket.sales)
       })),
@@ -9084,7 +9098,7 @@ const renderCustomizedLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, per
                           <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                             <LineChart data={chartsData.hourlyOrdersData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                               <CartesianGrid strokeDasharray="3 3" stroke="var(--card-border)" vertical={false} />
-                              <XAxis dataKey="timeLabel" stroke="var(--text-secondary)" tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} interval={2} />
+                              <XAxis dataKey="timeLabel" stroke="var(--text-secondary)" tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} interval={chartsData.hourlyOrdersData.length <= 12 ? 0 : 2} />
                               <YAxis stroke="var(--text-secondary)" tick={{ fill: 'var(--text-secondary)' }} allowDecimals={false} />
                               <Tooltip content={<OrdersByTimeTooltip />} />
                               <Line
