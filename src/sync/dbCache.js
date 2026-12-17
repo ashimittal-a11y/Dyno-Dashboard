@@ -5,7 +5,7 @@
  */
 
 const DB_NAME = 'DynoDashboardDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'file_cache';
 const MAX_CACHE_ENTRIES = 1500; // Holds all historical + inventory + FY25 files without thrashing
 const MAX_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -24,6 +24,9 @@ function getDB() {
 
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
+          if (db.objectStoreNames.contains(STORE_NAME)) {
+            db.deleteObjectStore(STORE_NAME);
+          }
           if (!db.objectStoreNames.contains(STORE_NAME)) {
             db.createObjectStore(STORE_NAME, { keyPath: 'id' });
           }
